@@ -70,8 +70,12 @@ func (s *Server) handleArchiveView(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 	case strings.HasSuffix(innerPath, ".jpg") || strings.HasSuffix(innerPath, ".jpeg"):
 		w.Header().Set("Content-Type", "image/jpeg")
+	case strings.HasSuffix(innerPath, ".svg"):
+		w.Header().Set("Content-Type", "image/svg+xml")
+	case strings.HasSuffix(innerPath, ".md") || strings.HasSuffix(f.Path, ".md"):
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	case strings.HasSuffix(innerPath, ".txt") || strings.HasSuffix(f.Path, ".txt"):
-		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	case strings.HasSuffix(innerPath, ".pdf") || strings.HasSuffix(f.Path, ".pdf"):
 		w.Header().Set("Content-Type", "application/pdf")
 	case strings.HasSuffix(innerPath, ".json") || strings.HasSuffix(f.Path, ".json"):
@@ -95,14 +99,16 @@ func (s *Server) handleArchiveView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Default File Bypass (Un-Archived Plaint-Text or Binary)
+	// 4. Default File Bypass (Un-Archived Plain-Text or Binary)
 	vf := s.cas.NewVirtualFile(hashes, f.Size)
+	defer vf.Close()
 	io.Copy(w, vf)
 }
 
 func (s *Server) streamZip(w http.ResponseWriter, hashes []string, size int64, innerPath string) {
 	// Our CAS VFS allows reading parts of the ZIP directly without downloading the whole thing
 	vf := s.cas.NewVirtualFile(hashes, size)
+	defer vf.Close()
 	
 	zr, err := zip.NewReader(vf, size)
 	if err != nil {
@@ -129,6 +135,7 @@ func (s *Server) streamZip(w http.ResponseWriter, hashes []string, size int64, i
 
 func (s *Server) streamTar(w http.ResponseWriter, hashes []string, size int64, innerPath string) {
 	vf := s.cas.NewVirtualFile(hashes, size)
+	defer vf.Close()
 	tr := tar.NewReader(vf)
 
 	for {
@@ -152,6 +159,7 @@ func (s *Server) streamTar(w http.ResponseWriter, hashes []string, size int64, i
 
 func (s *Server) streamZim(w http.ResponseWriter, hashes []string, size int64, innerPath string) {
 	vf := s.cas.NewVirtualFile(hashes, size)
+	defer vf.Close()
 	
 	zr, err := zim.NewReader(vf)
 	if err != nil {
@@ -221,6 +229,7 @@ func (s *Server) streamZim(w http.ResponseWriter, hashes []string, size int64, i
 
 func (s *Server) streamWarc(w http.ResponseWriter, hashes []string, size int64, innerPath string) {
 	vf := s.cas.NewVirtualFile(hashes, size)
+	defer vf.Close()
 
 	var reader io.Reader = vf
 

@@ -1,5 +1,5 @@
 import { Folder, FolderPlus, FileText, DownloadCloud, Database, ArchiveX, Plus, Link as LinkIcon, ChevronRight, X, Package, ShieldCheck, Share2, Globe, Activity } from 'lucide-react';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { CopyableID } from '../components/CopyableID';
 
 type Catalog = { id: string; name: string; description: string; root_hash: string; created_at: number; status?: string; peers?: number };
@@ -62,17 +62,17 @@ export function VaultView() {
     const [inspectStrategy, setInspectStrategy] = useState<'http' | 'mesh' | 'hybrid'>('hybrid');
     const [isIngesting, setIsIngesting] = useState<{ [key: string]: { active: boolean; percent?: number } }>({});
     const [refreshTrigger, setRefreshTrigger] = useState(0);
+    const [activePeerCount, setActivePeerCount] = useState(0);
 
-    const fetchCatalogs = () => {
+    const fetchCatalogs = useCallback(() => {
         setIsSyncing(true);
         fetch('/api/catalogs')
             .then(res => res.json())
             .then(data => {
-                // Mocking Network status metrics for UI flair until integrated
-                const enriched = (data || []).map((c: Catalog, i: number) => ({
+                const enriched = (data || []).map((c: Catalog) => ({
                     ...c,
-                    status: i % 2 === 0 ? 'Seeding' : 'Available',
-                    peers: Math.floor(Math.random() * 15)
+                    status: 'Synced',
+                    peers: activePeerCount
                 }));
                 setCatalogs(enriched);
             })
@@ -80,7 +80,7 @@ export function VaultView() {
             .finally(() => {
                 setIsSyncing(false);
             });
-    };
+    }, [activePeerCount]);
 
     const handleQueueIntake = async (fileId: string, sourceUrl: string, catalogId: string, bundleId: string, title?: string) => {
         if (!sourceUrl) {
@@ -105,9 +105,37 @@ export function VaultView() {
 
     useEffect(() => {
         fetchCatalogs();
-        const interval = setInterval(fetchCatalogs, 3000);
-        return () => clearInterval(interval);
-    }, []);
+    }, [fetchCatalogs]);
+
+    useEffect(() => {
+        fetch('/api/peers')
+            .then(res => res.json())
+            .then((data: Array<{ status?: string }>) => {
+                if (Array.isArray(data)) {
+                    setActivePeerCount(data.filter(p => p.status === 'Active').length);
+                }
+            })
+            .catch(err => console.error("Failed to fetch peers", err));
+
+        const events = new EventSource('/api/events');
+        events.addEventListener('mesh_state', (e) => {
+            try {
+                const data = JSON.parse(e.data) as Array<{ status?: string }>;
+                if (Array.isArray(data)) {
+                    setActivePeerCount(data.filter(p => p.status === 'Active').length);
+                }
+            } catch {
+                // Ignore malformed SSE frames
+            }
+        });
+        events.addEventListener('catalog_updated', () => {
+            setRefreshTrigger(p => p + 1);
+            fetchCatalogs();
+        });
+        return () => {
+            events.close();
+        };
+    }, [fetchCatalogs]);
 
     useEffect(() => {
         let previousActiveIds = new Set<string>();

@@ -42,7 +42,8 @@ export function ConfigView() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(config)
         })
-            .then(() => {
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 setSaveMessage("CONFIG SAVED");
                 setTimeout(() => setSaveMessage(null), 3000);
             })
@@ -101,13 +102,20 @@ export function ConfigView() {
                         <p className="text-xs text-bbs-muted mt-1 italic">Broadcast to peers on connection. Stealth nodes will never share this name.</p>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                         <div
                             className={`border p-4 cursor-pointer transition-all duration-200 ${config.node_profile === 'hub' ? 'border-bbs-amber bg-bbs-amber/10' : 'border-bbs-panel hover:border-bbs-muted'}`}
                             onClick={() => setConfig({ ...config, node_profile: 'hub' })}
                         >
                             <h4 className="font-bold text-[#e0e0e0] uppercase mb-1">Hub Mode</h4>
                             <p className="text-xs text-bbs-muted leading-relaxed">Aggressive discoverability. Announces to Kademlia DHT, caches remote payloads, and seeds actively across all transports.</p>
+                        </div>
+                        <div
+                            className={`border p-4 cursor-pointer transition-all duration-200 ${config.node_profile === 'standard' ? 'border-bbs-green bg-bbs-green/10' : 'border-bbs-panel hover:border-bbs-muted'}`}
+                            onClick={() => setConfig({ ...config, node_profile: 'standard' })}
+                        >
+                            <h4 className="font-bold text-[#e0e0e0] uppercase mb-1">Standard Mode</h4>
+                            <p className="text-xs text-bbs-muted leading-relaxed">Balanced desktop/laptop profile. Participates in local mDNS, DHT discovery, and identity broadcasts without heavy relay caching.</p>
                         </div>
                         <div
                             className={`border p-4 cursor-pointer transition-all duration-200 ${config.node_profile === 'stealth' ? 'border-bbs-cyan bg-bbs-cyan/10' : 'border-bbs-panel hover:border-bbs-muted'}`}

@@ -223,6 +223,138 @@ func TestExportRVXEndpoint(t *testing.T) {
 	}
 }
 
+func TestRVXExportInspectAndHTTPImportEndToEnd(t *testing.T) {
+	// Source node A with a catalog -> nested folder -> nested file (2 CAS chunks)
+	srvA, stA, csA := newTestServer(t)
+
+	chunk1 := []byte("field-guide-part-1-" + strings.Repeat("X", 2048))
+	chunk2 := []byte("field-guide-part-2-" + strings.Repeat("Y", 2048))
+	h1, err := csA.WriteChunk(chunk1)
+	if err != nil {
+		t.Fatalf("WriteChunk 1 failed: %v", err)
+	}
+	h2, err := csA.WriteChunk(chunk2)
+	if err != nil {
+		t.Fatalf("WriteChunk 2 failed: %v", err)
+	}
+	hashesJSON, _ := json.Marshal([]string{h1, h2})
+
+	_ = stA.InsertCatalog(&store.Catalog{
+		ID:          "cat-e2e",
+		Name:        "Field Medical Pack",
+		Description: "Portable RVX E2E test catalog",
+		RootHash:    "root-e2e",
+		CreatedAt:   1700000100,
+	})
+	_ = stA.InsertBundle(&store.Bundle{
+		ID:        "folder-e2e",
+		CatalogID: "cat-e2e",
+		Type:      "folder",
+		Name:      "Trauma Guides",
+		CreatedAt: 1700000101,
+	})
+	_ = stA.InsertFile(&store.File{
+		ID:          "file-e2e",
+		CatalogID:   "cat-e2e",
+		BundleID:    "folder-e2e",
+		Title:       "Triage Pocket Manual",
+		Path:        "triage.txt",
+		Size:        int64(len(chunk1) + len(chunk2)),
+		ChunkHashes: string(hashesJSON),
+	})
+
+	// 1. Export full catalog from Node A as .rvx
+	exportRec := httptest.NewRecorder()
+	srvA.srv.Handler.ServeHTTP(exportRec, httptest.NewRequest(http.MethodGet, "/api/export?type=catalog&id=cat-e2e", nil))
+	if exportRec.Code != http.StatusOK {
+		t.Fatalf("catalog RVX export failed: code=%d body=%s", exportRec.Code, exportRec.Body.String())
+	}
+	rvxBytes := exportRec.Body.Bytes()
+
+	rvxHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "field-medical.rvx", time.Now(), bytes.NewReader(rvxBytes))
+	}))
+	defer rvxHost.Close()
+	rvxURL := rvxHost.URL + "/field-medical.rvx"
+
+	// 2. Inspect from fresh empty Node B
+	srvB, stB, csB := newTestServer(t)
+
+	inspectPayload, _ := json.Marshal(map[string]string{"url": rvxURL})
+	inspectRec := httptest.NewRecorder()
+	srvB.srv.Handler.ServeHTTP(inspectRec, httptest.NewRequest(http.MethodPost, "/api/inspect", bytes.NewReader(inspectPayload)))
+	if inspectRec.Code != http.StatusOK {
+		t.Fatalf("Node B /api/inspect failed: code=%d body=%s", inspectRec.Code, inspectRec.Body.String())
+	}
+
+	var inspectOut struct {
+		Header           RVXHeader `json:"header"`
+		MeshAvailability struct {
+			TotalChunks int `json:"total_chunks"`
+			LocalChunks int `json:"local_chunks"`
+		} `json:"mesh_availability"`
+	}
+	if err := json.Unmarshal(inspectRec.Body.Bytes(), &inspectOut); err != nil {
+		t.Fatalf("decode inspect output failed: %v", err)
+	}
+	if inspectOut.MeshAvailability.TotalChunks != 2 || inspectOut.MeshAvailability.LocalChunks != 0 {
+		t.Fatalf("expected 0/2 local chunks on empty Node B, got %+v", inspectOut.MeshAvailability)
+	}
+
+	// 3. Subscribe to Node B EventBus and execute HTTP RVX import
+	evCh := srvB.eventBus.Subscribe()
+	defer srvB.eventBus.Unsubscribe(evCh)
+
+	execPayload, _ := json.Marshal(map[string]interface{}{
+		"url":      rvxURL,
+		"header":   inspectOut.Header,
+		"strategy": "http",
+	})
+	execRec := httptest.NewRecorder()
+	srvB.srv.Handler.ServeHTTP(execRec, httptest.NewRequest(http.MethodPost, "/api/import/rvx", bytes.NewReader(execPayload)))
+	if execRec.Code != http.StatusAccepted {
+		t.Fatalf("Node B /api/import/rvx failed: code=%d body=%s", execRec.Code, execRec.Body.String())
+	}
+
+	// Wait for HTTP RVX ingestion completion SSE event
+	deadline := time.After(5 * time.Second)
+	completed := false
+	for !completed {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "cas_chunk_progress" {
+				if m, ok := ev.Payload.(map[string]interface{}); ok && m["status"] == "completed" {
+					completed = true
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for HTTP RVX ingestion to complete")
+		}
+	}
+
+	// 4. Verify Node B reconstructed catalog -> nested folder -> nested file AND verified CAS chunks!
+	if !stB.HasCatalog("cat-e2e") {
+		t.Fatal("Node B missing imported catalog cat-e2e")
+	}
+	bundlesB, err := stB.GetAllBundlesForCatalog("cat-e2e")
+	if err != nil || len(bundlesB) != 1 || bundlesB[0].ID != "folder-e2e" {
+		t.Fatalf("Node B missing imported nested folder: bundles=%+v err=%v", bundlesB, err)
+	}
+	filesB, err := stB.GetAllFilesForCatalog("cat-e2e")
+	if err != nil || len(filesB) != 1 || filesB[0].ID != "file-e2e" || filesB[0].BundleID != "folder-e2e" {
+		t.Fatalf("Node B missing imported nested file: files=%+v err=%v", filesB, err)
+	}
+
+	got1, err := csB.ReadChunk(h1)
+	if err != nil || !bytes.Equal(got1, chunk1) {
+		t.Fatalf("Node B chunk 1 mismatch: err=%v", err)
+	}
+	got2, err := csB.ReadChunk(h2)
+	if err != nil || !bytes.Equal(got2, chunk2) {
+		t.Fatalf("Node B chunk 2 mismatch: err=%v", err)
+	}
+}
+
 func TestEventBusAndSSEShutdown(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	ts := httptest.NewServer(srv.srv.Handler)

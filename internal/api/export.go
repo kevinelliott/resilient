@@ -18,6 +18,7 @@ type RVXHeader struct {
 	Metadata    interface{}   `json:"metadata"`
 	Contents    []interface{} `json:"contents"`
 	ChunkHashes []string      `json:"chunk_hashes"`
+	ChunkSizes  []int64       `json:"chunk_sizes,omitempty"` // compressed byte lengths matching ChunkHashes 1:1
 	DataHash    string        `json:"data_hash"`
 }
 
@@ -144,9 +145,10 @@ func (s *Server) handleExportRVX(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Compute total Binary Payload Size and DataHash by inspecting local chunks ahead of time
+	// 2. Compute total Binary Payload Size, per-chunk compressed sizes, and DataHash
 	dataHash := sha256.New()
 	var totalPayloadSize int64
+	chunkSizes := make([]int64, 0, len(dedupedHashes))
 
 	for _, h := range dedupedHashes {
 		chunkPath, err := s.cas.ChunkPath(h)
@@ -159,10 +161,8 @@ func (s *Server) handleExportRVX(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("Missing chunk %s local dependency - cannot export", h), http.StatusInternalServerError)
 			return
 		}
+		chunkSizes = append(chunkSizes, stat.Size())
 		totalPayloadSize += stat.Size()
-		// Performance note: To compute the full DataHash, we must read the chunks.
-		// For massive exports, we should perhaps skip this or do it inline while streaming, 
-		// but the spec dictates it lives in the header. We'll read them fast.
 		chunkBytes, err := s.cas.GetChunk(h)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Missing chunk %s read error", h), http.StatusInternalServerError)
@@ -176,6 +176,7 @@ func (s *Server) handleExportRVX(w http.ResponseWriter, r *http.Request) {
 		Metadata:    metadata,
 		Contents:    contents,
 		ChunkHashes: dedupedHashes,
+		ChunkSizes:  chunkSizes,
 		DataHash:    fmt.Sprintf("%x", dataHash.Sum(nil)),
 	}
 
