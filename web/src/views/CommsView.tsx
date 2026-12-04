@@ -1,5 +1,5 @@
 import { Hash, User, Terminal, Send, Database, Folder, File, Download } from 'lucide-react';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 
 type SocialMessage = {
     id: string;
@@ -16,19 +16,19 @@ export function CommsView() {
     const [targetPeer, setTargetPeer] = useState<string | null>(null);
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
-    const fetchMessages = () => {
+    const fetchMessages = useCallback(() => {
         const url = targetPeer ? `/api/dm?peer_id=${targetPeer}` : '/api/chat';
         fetch(url)
             .then(res => res.json())
             .then(data => setMessages(data || []))
             .catch(err => console.error("Failed to fetch messages", err));
-    };
+    }, [targetPeer]);
 
     useEffect(() => {
         fetchMessages();
         const interval = setInterval(fetchMessages, 2000);
         return () => clearInterval(interval);
-    }, [targetPeer]);
+    }, [fetchMessages]);
 
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -38,7 +38,7 @@ export function CommsView() {
         if (!input.trim()) return;
 
         let endpoint = '/api/chat';
-        let bodyData: any = { content: input, ref_target_id: '' };
+        let bodyData: { content: string; ref_target_id?: string; recipient_id?: string } = { content: input, ref_target_id: '' };
 
         // Support command-line style "/dm Qm1234..." switches
         let actualContent = input;
@@ -83,7 +83,7 @@ export function CommsView() {
     };
 
     const renderContent = (text: string) => {
-        const regex = /res:\/\/(catalog|bundle|file)\/([a-zA-Z0-9_\-]+)/g;
+        const regex = /res:\/\/(catalog|bundle|file)\/([a-zA-Z0-9_-]+)/g;
         const parts = [];
         let lastIndex = 0;
         let match;

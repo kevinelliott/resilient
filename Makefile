@@ -17,11 +17,11 @@ web:
 	@if [ ! -d web/node_modules ]; then (cd web && npm ci); fi
 	cd web && npm run build
 
-## Run Go tests and Web UI build verification
+## Run Go tests and Web UI lint/build verification
 test:
 	go vet ./cmd/... ./internal/...
-	go test ./cmd/... ./internal/api/... ./internal/cas/... ./internal/config/... ./internal/daemon/... ./internal/store/...
-	cd web && npm run build
+	go test -race ./cmd/... ./internal/api/... ./internal/cas/... ./internal/config/... ./internal/daemon/... ./internal/store/...
+	cd web && npm run lint && npm run build
 
 ## Cross-compile static Linux ARM64 binaries for Raspberry Pi 4 (64-bit OS)
 build-rpi:

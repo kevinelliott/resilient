@@ -19,7 +19,10 @@ import (
 	"resilient/internal/store"
 )
 
-const CASProtocolID = "/resilient/cas/1.0.0"
+const (
+	CASProtocolID      = "/resilient/cas/1.0.0"
+	chunkStreamTimeout = 30 * time.Second
+)
 
 type ChunkRequest struct {
 	Hash string `json:"hash"`
@@ -32,19 +35,19 @@ type ChunkResponse struct {
 }
 
 type ActiveDownload struct {
-	FileID           string `json:"file_id"`
-	FileName         string `json:"file_name"`
-	TotalChunks      int    `json:"total_chunks"`
-	DownloadedChunks int    `json:"downloaded_chunks"`
+	FileID           string   `json:"file_id"`
+	FileName         string   `json:"file_name"`
+	TotalChunks      int      `json:"total_chunks"`
+	DownloadedChunks int      `json:"downloaded_chunks"`
 	Status           string   `json:"status"` // "downloading", "completed", "failed"
 	StartTime        int64    `json:"start_time"`
 	Peers            []string `json:"peers"`
 }
 
 type CASSyncManager struct {
-	ctx  context.Context
-	h    host.Host
-	cas  *cas.Store
+	ctx context.Context
+	h   host.Host
+	cas *cas.Store
 
 	mu              sync.RWMutex
 	activeDownloads map[string]*ActiveDownload
@@ -62,12 +65,17 @@ func setupCASSyncManager(ctx context.Context, h host.Host, cStore *cas.Store) *C
 	return mgr
 }
 
+// GetActiveDownloads returns a race-free snapshot copy of active swarm downloads.
 func (mgr *CASSyncManager) GetActiveDownloads() map[string]interface{} {
 	mgr.mu.RLock()
 	defer mgr.mu.RUnlock()
-	res := make(map[string]interface{})
+	res := make(map[string]interface{}, len(mgr.activeDownloads))
 	for k, v := range mgr.activeDownloads {
-		res[k] = v // shallow copy of pointer is fine for JSON marshaling in our simple use case
+		cp := *v
+		if v.Peers != nil {
+			cp.Peers = append([]string(nil), v.Peers...)
+		}
+		res[k] = cp
 	}
 	return res
 }
@@ -75,6 +83,7 @@ func (mgr *CASSyncManager) GetActiveDownloads() map[string]interface{} {
 // handleStream responds to incoming chunk requests from peers
 func (mgr *CASSyncManager) handleStream(s network.Stream) {
 	defer s.Close()
+	_ = s.SetDeadline(time.Now().Add(chunkStreamTimeout))
 
 	var req ChunkRequest
 	if err := json.NewDecoder(s).Decode(&req); err != nil {
@@ -96,11 +105,15 @@ func (mgr *CASSyncManager) handleStream(s network.Stream) {
 
 // FetchChunk asks a specific peer for a chunk by its hash
 func (mgr *CASSyncManager) FetchChunk(ctx context.Context, peerID peer.ID, hash string) ([]byte, error) {
-	s, err := mgr.h.NewStream(ctx, peerID, CASProtocolID)
+	reqCtx, cancel := context.WithTimeout(ctx, chunkStreamTimeout)
+	defer cancel()
+
+	s, err := mgr.h.NewStream(reqCtx, peerID, CASProtocolID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open stream to peer %s: %w", peerID, err)
 	}
 	defer s.Close()
+	_ = s.SetDeadline(time.Now().Add(chunkStreamTimeout))
 
 	req := ChunkRequest{Hash: hash}
 	if err := json.NewEncoder(s).Encode(req); err != nil {
@@ -149,7 +162,7 @@ func (mgr *CASSyncManager) FetchFile(ctx context.Context, peerID peer.ID, file *
 			return fmt.Errorf("cryptographic mismatch: downloaded chunk %d hash %s does not match expected %s", i, actualHashStr, hash)
 		}
 
-		// Save string ID to CAS
+		// Save chunk to CAS
 		if _, err := mgr.cas.WriteChunk(data); err != nil {
 			return fmt.Errorf("failed writing chunk to CAS: %w", err)
 		}
@@ -159,7 +172,8 @@ func (mgr *CASSyncManager) FetchFile(ctx context.Context, peerID peer.ID, file *
 	return nil
 }
 
-// FetchFileSwarm attempts to download an entire file's chunks in parallel from a list of peers
+// FetchFileSwarm downloads an entire file's chunks in parallel across a list of peers,
+// automatically failing over to alternative peers if a peer is missing a chunk or sends invalid data.
 func (mgr *CASSyncManager) FetchFileSwarm(ctx context.Context, peers []peer.ID, file *store.File, publish func(string, interface{})) error {
 	var chunkHashes []string
 	if err := json.Unmarshal([]byte(file.ChunkHashes), &chunkHashes); err != nil {
@@ -172,7 +186,7 @@ func (mgr *CASSyncManager) FetchFileSwarm(ctx context.Context, peers []peer.ID, 
 		return fmt.Errorf("no peers available for swarm download")
 	}
 
-	var peerStrings []string
+	peerStrings := make([]string, 0, len(peers))
 	for _, p := range peers {
 		peerStrings = append(peerStrings, p.String())
 	}
@@ -191,99 +205,140 @@ func (mgr *CASSyncManager) FetchFileSwarm(ctx context.Context, peers []peer.ID, 
 	mgr.activeDownloads[file.ID] = activeDL
 	mgr.mu.Unlock()
 
-	defer func() {
-		mgr.mu.Lock()
-		if activeDL.Status == "downloading" {
-			activeDL.Status = "completed"
+	emitProgress := func() {
+		if publish == nil {
+			return
 		}
+		mgr.mu.RLock()
+		payload := map[string]interface{}{
+			"id":                activeDL.FileID,
+			"file_id":           activeDL.FileID,
+			"name":              activeDL.FileName,
+			"file_name":         activeDL.FileName,
+			"downloaded_chunks": activeDL.DownloadedChunks,
+			"total_chunks":      activeDL.TotalChunks,
+			"status":            activeDL.Status,
+			"start_time":        activeDL.StartTime,
+			"peers":             append([]string(nil), activeDL.Peers...),
+		}
+		mgr.mu.RUnlock()
+		publish("cas_chunk_progress", payload)
+	}
+
+	markStatus := func(status string) {
+		mgr.mu.Lock()
+		activeDL.Status = status
 		mgr.mu.Unlock()
-	}()
+		emitProgress()
+	}
 
-	// Simple concurrency: create a channel of chunks needed
-	type job struct {
+	if len(chunkHashes) == 0 {
+		markStatus("completed")
+		return nil
+	}
+
+	type chunkJob struct {
 		index int
 		hash  string
 	}
-	type result struct {
-		index int
-		hash  string
-		data  []byte
-		err   error
-	}
 
-	jobs := make(chan job, len(chunkHashes))
-	results := make(chan result, len(chunkHashes))
+	swarmCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	for i, hash := range chunkHashes {
-		jobs <- job{index: i, hash: hash}
+	jobs := make(chan chunkJob, len(chunkHashes))
+	for i, h := range chunkHashes {
+		jobs <- chunkJob{index: i, hash: h}
 	}
 	close(jobs)
 
-	// Start a worker per peer
-	for _, p := range peers {
-		go func(peerID peer.ID) {
+	// Cap worker concurrency to peer count (max 8 concurrent chunk workers)
+	workerCount := len(peers)
+	if workerCount > 8 {
+		workerCount = 8
+	}
+
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+
+	for w := 0; w < workerCount; w++ {
+		wg.Add(1)
+		go func(workerIdx int) {
+			defer wg.Done()
 			for j := range jobs {
-				if mgr.cas.HasChunk(j.hash) {
-					results <- result{index: j.index, hash: j.hash, data: nil, err: nil} // already have it
-					continue
+				if swarmCtx.Err() != nil {
+					return
 				}
 
-				data, err := mgr.FetchChunk(ctx, peerID, j.hash)
-				results <- result{index: j.index, hash: j.hash, data: data, err: err}
+				if !mgr.cas.HasChunk(j.hash) {
+					var (
+						fetched []byte
+						lastErr error
+					)
+					// Round-robin starting peer per chunk, failing over through every peer in the swarm
+					for attempt := 0; attempt < len(peers); attempt++ {
+						if swarmCtx.Err() != nil {
+							return
+						}
+						peerID := peers[(j.index+workerIdx+attempt)%len(peers)]
+						data, err := mgr.FetchChunk(swarmCtx, peerID, j.hash)
+						if err != nil {
+							lastErr = err
+							log.Printf("Swarm failover: peer %s failed chunk %s (%v); trying next peer", peerID, j.hash, err)
+							continue
+						}
+
+						actualHash := sha256.Sum256(data)
+						actualHashStr := hex.EncodeToString(actualHash[:])
+						if actualHashStr != j.hash {
+							lastErr = fmt.Errorf("cryptographic mismatch from peer %s: got %s, expected %s", peerID, actualHashStr, j.hash)
+							log.Printf("Swarm failover: %v", lastErr)
+							continue
+						}
+
+						fetched = data
+						break
+					}
+
+					if fetched == nil {
+						errOnce.Do(func() {
+							firstErr = fmt.Errorf("failed fetching chunk %s from all %d peers: %w", j.hash, len(peers), lastErr)
+							cancel()
+						})
+						return
+					}
+
+					if _, err := mgr.cas.WriteChunk(fetched); err != nil {
+						errOnce.Do(func() {
+							firstErr = fmt.Errorf("failed writing chunk %s to CAS: %w", j.hash, err)
+							cancel()
+						})
+						return
+					}
+				}
+
+				mgr.mu.Lock()
+				activeDL.DownloadedChunks++
+				mgr.mu.Unlock()
+				emitProgress()
 			}
-		}(p)
+		}(w)
 	}
 
-	// Collect results and retry logic (simplified)
-	successCount := 0
-	for i := 0; i < len(chunkHashes); i++ {
-		res := <-results
-		if res.err != nil {
-			log.Printf("Warning: failed to fetch chunk %s: %v", res.hash, res.err)
-			// In a robust implementation, we would re-queue the job here
-			// For simplicity we fail the swarm download if any chunk completely fails (since we only tried once per chunk via the worker queue)
-			mgr.mu.Lock()
-			activeDL.Status = "failed"
-			mgr.mu.Unlock()
-			return fmt.Errorf("failed fetching chunk %s: %w", res.hash, res.err)
-		}
+	wg.Wait()
 
-		if res.data != nil {
-			// Validate chunk integrity cryptographically before saving
-			actualHash := sha256.Sum256(res.data)
-			actualHashStr := hex.EncodeToString(actualHash[:])
-			if actualHashStr != res.hash {
-				mgr.mu.Lock()
-				activeDL.Status = "failed"
-				mgr.mu.Unlock()
-				return fmt.Errorf("cryptographic mismatch: downloaded chunk hash %s does not match expected %s", actualHashStr, res.hash)
-			}
-
-			if _, err := mgr.cas.WriteChunk(res.data); err != nil {
-				mgr.mu.Lock()
-				activeDL.Status = "failed"
-				mgr.mu.Unlock()
-				return fmt.Errorf("failed writing chunk to CAS: %w", err)
-			}
-		}
-		successCount++
-		mgr.mu.Lock()
-		activeDL.DownloadedChunks = successCount
-		
-		publishMap := map[string]interface{}{
-			"id": activeDL.FileID,
-			"name": activeDL.FileName,
-			"downloaded_chunks": activeDL.DownloadedChunks,
-			"total_chunks": activeDL.TotalChunks,
-			"status": activeDL.Status,
-		}
-		mgr.mu.Unlock()
-		
-		if publish != nil {
-			publish("cas_chunk_progress", publishMap)
-		}
+	if firstErr != nil {
+		markStatus("failed")
+		return firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		markStatus("failed")
+		return err
 	}
 
-	log.Printf("Successfully swarm downloaded %d chunks for file %s", successCount, file.ID)
+	markStatus("completed")
+	log.Printf("Successfully swarm downloaded %d chunks for file %s", len(chunkHashes), file.ID)
 	return nil
 }

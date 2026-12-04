@@ -23,22 +23,26 @@ func main() {
 		switch os.Args[1] {
 		case "inspect":
 			inspectCmd := flag.NewFlagSet("inspect", flag.ExitOnError)
+			cfgFile := inspectCmd.String("config", "", "Path to a YAML configuration file")
+			apiOverride := inspectCmd.String("api-url", "", "Override the Daemon API URL")
 			inspectCmd.Parse(os.Args[2:])
 			if inspectCmd.NArg() < 1 {
-				fmt.Println("Usage: vaultd inspect <url>")
+				fmt.Println("Usage: vaultd inspect [--api-url=http://127.0.0.1:8080] <url>")
 				os.Exit(1)
 			}
-			runInspectClient(inspectCmd.Arg(0))
+			runInspectClient(resolveClientAPIURL(*cfgFile, *apiOverride), inspectCmd.Arg(0))
 			return
 		case "import":
 			importCmd := flag.NewFlagSet("import", flag.ExitOnError)
+			cfgFile := importCmd.String("config", "", "Path to a YAML configuration file")
+			apiOverride := importCmd.String("api-url", "", "Override the Daemon API URL")
 			strategy := importCmd.String("strategy", "hybrid", "Download strategy: http, mesh, hybrid")
 			importCmd.Parse(os.Args[2:])
 			if importCmd.NArg() < 1 {
-				fmt.Println("Usage: vaultd import <url> [--strategy=hybrid|mesh|http]")
+				fmt.Println("Usage: vaultd import [--strategy=hybrid|mesh|http] [--api-url=http://127.0.0.1:8080] <url>")
 				os.Exit(1)
 			}
-			runImportClient(importCmd.Arg(0), *strategy)
+			runImportClient(resolveClientAPIURL(*cfgFile, *apiOverride), importCmd.Arg(0), *strategy)
 			return
 		case "generate-config":
 			generateCmd := flag.NewFlagSet("generate-config", flag.ExitOnError)
@@ -130,12 +134,23 @@ func main() {
 	log.Println("Shutdown complete.")
 }
 
-func runInspectClient(url string) {
+func resolveClientAPIURL(configPath, apiOverride string) string {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		log.Fatalf("Configuration error: %v", err)
+	}
+	if apiOverride != "" {
+		return apiOverride
+	}
+	return cfg.Client.APIUrl
+}
+
+func runInspectClient(apiBase string, url string) {
 	fmt.Printf("Inspecting RVX: %s\n", url)
 	payload, _ := json.Marshal(map[string]string{"url": url})
-	resp, err := http.Post("http://127.0.0.1:8080/api/inspect", "application/json", bytes.NewBuffer(payload))
+	resp, err := http.Post(apiBase+"/api/inspect", "application/json", bytes.NewBuffer(payload))
 	if err != nil {
-		log.Fatalf("Failed to connect to local vaultd daemon: %v", err)
+		log.Fatalf("Failed to connect to vaultd daemon at %s: %v", apiBase, err)
 	}
 	defer resp.Body.Close()
 
@@ -145,21 +160,30 @@ func runInspectClient(url string) {
 	}
 
 	var result map[string]interface{}
-	json.NewDecoder(resp.Body).Decode(&result)
-	
-	header := result["header"].(map[string]interface{})
-	mesh := result["mesh_availability"].(map[string]interface{})
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		log.Fatalf("Invalid inspect response: %v", err)
+	}
+
+	header, ok := result["header"].(map[string]interface{})
+	if !ok {
+		log.Fatalf("Unexpected inspect response: missing header")
+	}
+	mesh, ok := result["mesh_availability"].(map[string]interface{})
+	if !ok {
+		log.Fatalf("Unexpected inspect response: missing mesh_availability")
+	}
 
 	fmt.Printf("\n--- RVX METADATA ---\n")
 	fmt.Printf("Type:  .%s\n", header["type"])
-	
-	metaData := header["metadata"].(map[string]interface{})
-	if title, ok := metaData["title"]; ok {
-		fmt.Printf("Title: %v\n", title)
-	} else if name, ok := metaData["name"]; ok {
-		fmt.Printf("Name:  %v\n", name)
+
+	if metaData, ok := header["metadata"].(map[string]interface{}); ok {
+		if title, ok := metaData["title"]; ok {
+			fmt.Printf("Title: %v\n", title)
+		} else if name, ok := metaData["name"]; ok {
+			fmt.Printf("Name:  %v\n", name)
+		}
 	}
-	
+
 	fmt.Printf("\n--- MESH AVAILABILITY ---\n")
 	fmt.Printf("Total Chunks Required: %v\n", mesh["total_chunks"])
 	fmt.Printf("Local Chunks:          %v\n", mesh["local_chunks"])
@@ -167,14 +191,14 @@ func runInspectClient(url string) {
 	fmt.Printf("\nReady to import. Run 'vaultd import %s' to begin.\n", url)
 }
 
-func runImportClient(url string, strategy string) {
+func runImportClient(apiBase string, url string, strategy string) {
 	fmt.Printf("Starting RVX Import (%s mode)...\n", strategy)
-	
+
 	// 1. Inspect first to get header
 	payload, _ := json.Marshal(map[string]string{"url": url})
-	resp, err := http.Post("http://127.0.0.1:8080/api/inspect", "application/json", bytes.NewBuffer(payload))
+	resp, err := http.Post(apiBase+"/api/inspect", "application/json", bytes.NewBuffer(payload))
 	if err != nil {
-		log.Fatalf("Failed to connect to local vaultd daemon: %v", err)
+		log.Fatalf("Failed to connect to vaultd daemon at %s: %v", apiBase, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -183,21 +207,25 @@ func runImportClient(url string, strategy string) {
 	}
 
 	var result map[string]interface{}
-	json.NewDecoder(resp.Body).Decode(&result)
-	
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		log.Fatalf("Invalid inspect response: %v", err)
+	}
+
 	// Convert arbitrary header map struct to strict JSON for API
 	headerBytes, _ := json.Marshal(result["header"])
 	var strictHeader api.RVXHeader
-	json.Unmarshal(headerBytes, &strictHeader)
+	if err := json.Unmarshal(headerBytes, &strictHeader); err != nil {
+		log.Fatalf("Failed to parse RVX header: %v", err)
+	}
 
 	// 2. Execute Import
 	execPayload, _ := json.Marshal(map[string]interface{}{
-		"url": url,
-		"header": strictHeader,
+		"url":      url,
+		"header":   strictHeader,
 		"strategy": strategy,
 	})
-	
-	execResp, err := http.Post("http://127.0.0.1:8080/api/import/rvx", "application/json", bytes.NewBuffer(execPayload))
+
+	execResp, err := http.Post(apiBase+"/api/import/rvx", "application/json", bytes.NewBuffer(execPayload))
 	if err != nil {
 		log.Fatalf("Failed to execute import: %v", err)
 	}

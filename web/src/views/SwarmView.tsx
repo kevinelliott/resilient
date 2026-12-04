@@ -48,9 +48,9 @@ export function SwarmView() {
                 setPeerStatus('error');
                 setPeerStatusMessage(errText || 'Connection failed');
             }
-        } catch (err: any) {
+        } catch (err: unknown) {
             setPeerStatus('error');
-            setPeerStatusMessage(err.message || 'Network error');
+            setPeerStatusMessage(err instanceof Error ? err.message : 'Network error');
         }
     };
 
@@ -62,7 +62,7 @@ export function SwarmView() {
 
         fetch('/api/peers')
             .then(res => res.json())
-            .then((data: any[]) => {
+            .then((data: Array<{ id: string; name?: string }>) => {
                 const db: Record<string, string> = {};
                 if (Array.isArray(data)) {
                     data.forEach(p => {
@@ -81,7 +81,7 @@ export function SwarmView() {
 
         events.addEventListener('mesh_state', (e) => {
             try {
-                const data = JSON.parse(e.data);
+                const data = JSON.parse(e.data) as Array<{ id: string; name?: string }>;
                 if (Array.isArray(data)) {
                     const db: Record<string, string> = {};
                     data.forEach(p => {
@@ -89,7 +89,9 @@ export function SwarmView() {
                     });
                     setPeerDb(db);
                 }
-            } catch (err) { }
+            } catch {
+                // Ignore malformed SSE frames
+            }
         });
 
         events.addEventListener('cas_chunk_progress', (e) => {
@@ -113,7 +115,9 @@ export function SwarmView() {
                         }
                     };
                 });
-            } catch (err) { }
+            } catch {
+                // Ignore malformed SSE frames
+            }
         });
 
         return () => {

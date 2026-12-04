@@ -90,7 +90,12 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-ch:
+		case <-s.stopCh:
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
 			data, err := json.Marshal(ev.Payload)
 			if err != nil {
 				continue

@@ -6,6 +6,23 @@ type Catalog = { id: string; name: string; description: string; root_hash: strin
 type Bundle = { id: string; catalog_id: string; parent_bundle_id: string; type?: string; name: string; description: string; created_at: number };
 type FileItem = { id: string; catalog_id: string; bundle_id: string; title?: string; path: string; size: number; chunk_hashes: string; source_url?: string };
 type Comment = { id: string; author_id: string; content: string; created_at: number };
+type TransferStatus = { file_id: string; status: string; downloaded_chunks: number; total_chunks: number };
+type RVXInspectResult = {
+    header: {
+        type: string;
+        data_hash: string;
+        metadata: {
+            title?: string;
+            name?: string;
+            description?: string;
+        };
+    };
+    mesh_availability: {
+        total_chunks: number;
+        local_chunks: number;
+        peer_chunks: number;
+    };
+};
 
 export function VaultView() {
     const [catalogs, setCatalogs] = useState<Catalog[]>([]);
@@ -41,7 +58,7 @@ export function VaultView() {
     // RVX States
     const [showInspectModal, setShowInspectModal] = useState(false);
     const [isInspecting, setIsInspecting] = useState(false);
-    const [inspectResult, setInspectResult] = useState<any>(null);
+    const [inspectResult, setInspectResult] = useState<RVXInspectResult | null>(null);
     const [inspectStrategy, setInspectStrategy] = useState<'http' | 'mesh' | 'hybrid'>('hybrid');
     const [isIngesting, setIsIngesting] = useState<{ [key: string]: { active: boolean; percent?: number } }>({});
     const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -61,6 +78,7 @@ export function VaultView() {
             })
             .catch(err => console.error("Failed to fetch catalogs", err))
             .finally(() => {
+                setIsSyncing(false);
             });
     };
 
@@ -101,9 +119,9 @@ export function VaultView() {
                     if (data?.transfers) {
                         setIsIngesting(prev => {
                             const next = { ...prev };
-                            // @ts-ignore
-                            const activeTransfers = Object.values(data.transfers).filter((t: any) => t.status === 'downloading');
-                            const activeIds = new Set<string>(activeTransfers.map((t: any) => t.file_id));
+                            const transfers = Object.values(data.transfers as Record<string, TransferStatus>);
+                            const activeTransfers = transfers.filter((t) => t.status === 'downloading');
+                            const activeIds = new Set<string>(activeTransfers.map((t) => t.file_id));
 
                             let justFinished = false;
                             previousActiveIds.forEach(id => {
@@ -120,12 +138,11 @@ export function VaultView() {
                                 }
                             });
 
-                            activeTransfers.forEach((t: any) => {
+                            activeTransfers.forEach((t) => {
                                 let percent = 0;
                                 if (t.total_chunks > 0) {
                                     percent = Math.round((t.downloaded_chunks / t.total_chunks) * 100);
                                 }
-                                // @ts-ignore
                                 next[t.file_id] = { active: true, percent };
                             });
 

@@ -50,6 +50,10 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Lint Web UI
+        working-directory: web
+        run: npm run lint
+
       - name: Build Production Bundle
         working-directory: web
         run: npm run build

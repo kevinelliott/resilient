@@ -1,6 +1,6 @@
 import { Map as MapIcon, Wifi, Radio, Lock, Copy, CheckCircle2, Network, Plus, ShieldAlert } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
-import ForceGraph2D from 'react-force-graph-2d';
+import ForceGraph2D, { type ForceGraphMethods, type NodeObject, type LinkObject } from 'react-force-graph-2d';
 
 type Peer = {
     id: string;
@@ -11,16 +11,33 @@ type Peer = {
     trust: string;
 };
 
+type MeshNode = NodeObject & {
+    id: string;
+    group: string;
+    status?: string;
+    name?: string;
+    currentRadius?: number;
+};
+
+type MeshLink = LinkObject<MeshNode> & {
+    source: string | MeshNode;
+    target: string | MeshNode;
+};
+
+type MeshConfig = {
+    auto_zoom_delay_secs?: number;
+};
+
 export function MeshView() {
     const [peers, setPeers] = useState<Peer[]>([]);
     const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
     const [copiedId, setCopiedId] = useState<string | null>(null);
-    const [hoverNode, setHoverNode] = useState<any>(null);
+    const [hoverNode, setHoverNode] = useState<MeshNode | null>(null);
     const [selectedNode, setSelectedNode] = useState<string | null>(null);
     const [info, setInfo] = useState<{ node_id: string, node_name?: string } | null>(null);
-    const [config, setConfig] = useState<any>(null);
+    const [config, setConfig] = useState<MeshConfig | null>(null);
 
-    const fgRef = useRef<any>(null);
+    const fgRef = useRef<ForceGraphMethods<MeshNode, MeshLink> | undefined>(undefined);
     const lastInteractionTime = useRef<number>(0);
     const lastPeerCount = useRef<number>(0);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -59,9 +76,9 @@ export function MeshView() {
                 setPeerStatus('error');
                 setPeerStatusMessage(errText || 'Connection failed');
             }
-        } catch (err: any) {
+        } catch (err: unknown) {
             setPeerStatus('error');
-            setPeerStatusMessage(err.message || 'Network error');
+            setPeerStatusMessage(err instanceof Error ? err.message : 'Network error');
         }
     };
 
@@ -85,7 +102,9 @@ export function MeshView() {
             try {
                 const data = JSON.parse(e.data);
                 setPeers(data || []);
-            } catch (err) { }
+            } catch {
+                // Ignore malformed SSE frames
+            }
         });
 
         fetch('/api/info')
@@ -125,8 +144,10 @@ export function MeshView() {
     // Apply custom physics to spread nodes out and prevent label overlap
     useEffect(() => {
         if (fgRef.current) {
-            fgRef.current.d3Force('charge').strength(-400); // Default is -30. High negative means intense repulsion.
-            fgRef.current.d3Force('link').distance(70); // Default is 30. Increase tether distance.
+            const charge = fgRef.current.d3Force('charge') as { strength?: (n: number) => void } | undefined;
+            charge?.strength?.(-400); // Default is -30. High negative means intense repulsion.
+            const link = fgRef.current.d3Force('link') as { distance?: (n: number) => void } | undefined;
+            link?.distance?.(70); // Default is 30. Increase tether distance.
         }
     }, [peers.length]);
 
@@ -153,13 +174,13 @@ export function MeshView() {
         return () => clearInterval(autoZoomInterval);
     }, [peers.length, dimensions, config]);
 
-    const prevNodesMap = useRef<Map<string, any>>(new Map());
-    const prevLinksMap = useRef<Map<string, any>>(new Map());
+    const prevNodesMap = useRef<Map<string, MeshNode>>(new Map());
+    const prevLinksMap = useRef<Map<string, MeshLink>>(new Map());
 
     // Maintain stable object and array references for ForceGraph bounds detection
-    const nodesRef = useRef<any[]>([]);
-    const linksRef = useRef<any[]>([]);
-    const [graphDataProp, setGraphDataProp] = useState({ nodes: [] as any[], links: [] as any[] });
+    const nodesRef = useRef<MeshNode[]>([]);
+    const linksRef = useRef<MeshLink[]>([]);
+    const [graphDataProp, setGraphDataProp] = useState<{ nodes: MeshNode[]; links: MeshLink[] }>({ nodes: [], links: [] });
 
     useEffect(() => {
         let structuralChange = false;
@@ -178,22 +199,22 @@ export function MeshView() {
         // Add or update nodes (Mutable)
         peers.forEach(p => {
             activeIds.add(p.id);
-            let existingNode = prevNodesMap.current.get(p.id);
+            const existingNode = prevNodesMap.current.get(p.id);
             if (existingNode) {
                 // Mutate existing object so ForceGraph picks up the changes on next repaint without a structural reset
                 existingNode.status = p.status;
                 if (existingNode.name !== p.name) existingNode.name = p.name;
             } else {
-                const newNode = { id: p.id, group: "peer", status: p.status, name: p.name, currentRadius: 0 };
+                const newNode: MeshNode = { id: p.id, group: "peer", status: p.status, name: p.name, currentRadius: 0 };
                 prevNodesMap.current.set(p.id, newNode);
                 nodesRef.current.push(newNode);
                 structuralChange = true;
             }
 
             // Guarantee a link exists for this peer
-            let existingLink = prevLinksMap.current.get(p.id);
+            const existingLink = prevLinksMap.current.get(p.id);
             if (!existingLink) {
-                const newLink = { source: "self", target: p.id };
+                const newLink: MeshLink = { source: "self", target: p.id };
                 prevLinksMap.current.set(p.id, newLink);
                 linksRef.current.push(newLink);
                 structuralChange = true;
@@ -213,7 +234,7 @@ export function MeshView() {
         // Prune stale links by mutating original array
         for (let i = linksRef.current.length - 1; i >= 0; i--) {
             const l = linksRef.current[i];
-            const targetId = typeof l.target === 'object' ? l.target.id : l.target;
+            const targetId = typeof l.target === 'object' ? String(l.target.id) : String(l.target);
             if (!activeIds.has(targetId)) {
                 linksRef.current.splice(i, 1);
                 prevLinksMap.current.delete(targetId);
@@ -236,7 +257,7 @@ export function MeshView() {
         return `${id.substring(0, 6)}...${id.substring(id.length - 4)}`;
     };
 
-    const handleNodeClick = (node: any) => {
+    const handleNodeClick = (node: MeshNode) => {
         const id = node.id === 'self' ? info?.node_id : node.id;
         if (id) {
             setSelectedNode(id);
