@@ -38,6 +38,9 @@ VOLUME /app/data
 # API/Web UI & Kademlia DHT / P2P Swarm ports
 EXPOSE 8080 4001/tcp 4001/udp
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8080/api/health || exit 1
+
 # Bind API to 0.0.0.0 inside container and persist data under /app/data
 ENTRYPOINT ["vaultd"]
 CMD ["-api-host", "0.0.0.0", "-db", "/app/data/vault.db", "-cas-dir", "/app/data/cas", "-web-dir", "/app/web/dist"]

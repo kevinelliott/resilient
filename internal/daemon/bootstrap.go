@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"log"
 	"time"
 
@@ -68,7 +69,7 @@ func BootstrapDefaultData(s *store.Store) error {
 
 	for i, m := range medicalFiles {
 		s.InsertFile(&store.File{
-			ID:          "bootstrap-file-medical-" + string(rune(i)),
+			ID:          fmt.Sprintf("bootstrap-file-medical-%d", i),
 			CatalogID:   survivalCat.ID,
 			BundleID:    medicalBundle.ID,
 			Title:       m.Title,
@@ -107,7 +108,7 @@ func BootstrapDefaultData(s *store.Store) error {
 
 	for i, t := range techFiles {
 		s.InsertFile(&store.File{
-			ID:          "bootstrap-file-tech-" + string(rune(i)),
+			ID:          fmt.Sprintf("bootstrap-file-tech-%d", i),
 			CatalogID:   survivalCat.ID,
 			BundleID:    techBundle.ID,
 			Title:       t.Title,

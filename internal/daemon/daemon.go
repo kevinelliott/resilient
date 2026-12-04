@@ -271,6 +271,7 @@ func (d *Daemon) Stop() error {
 	if err := d.host.Close(); err != nil {
 		return err
 	}
+	d.cas.Close()
 	if err := d.store.Close(); err != nil {
 		return err
 	}

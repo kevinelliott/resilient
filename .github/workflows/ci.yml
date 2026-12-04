@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-backend:
+    name: Go Vet, Test & ARM64 Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: Go Vet
+        run: go vet ./cmd/... ./internal/...
+
+      - name: Go Test
+        run: go test -race ./cmd/... ./internal/api/... ./internal/cas/... ./internal/config/... ./internal/daemon/... ./internal/store/...
+
+      - name: Build Linux AMD64 & ARM64 Static Binaries
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/vaultd-amd64 ./cmd/vaultd
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /tmp/vault-amd64 ./cmd/vault
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o /tmp/vaultd-arm64 ./cmd/vaultd
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o /tmp/vault-arm64 ./cmd/vault
+
+  web-frontend:
+    name: Web UI Lint & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build Production Bundle
+        working-directory: web
+        run: npm run build

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -85,6 +86,7 @@ type sseMsg struct {
 
 type sseSub struct {
 	scanner *bufio.Scanner
+	body    io.ReadCloser
 }
 
 func startSSE() tea.Msg {
@@ -92,7 +94,9 @@ func startSSE() tea.Msg {
 	if err != nil {
 		return err
 	}
-	return sseSub{scanner: bufio.NewScanner(resp.Body)}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	return sseSub{scanner: scanner, body: resp.Body}
 }
 
 func nextSSE(sub sseSub) tea.Cmd {
@@ -111,6 +115,9 @@ func nextSSE(sub sseSub) tea.Cmd {
 			} else if len(line) > 5 && line[:5] == "data:" {
 				data = strings.TrimSpace(line[5:])
 			}
+		}
+		if sub.body != nil {
+			sub.body.Close()
 		}
 		if err := sub.scanner.Err(); err != nil {
 			return err
@@ -438,7 +445,13 @@ func (m model) View() string {
 	}
 
 	paneWidth := (m.width / 2) - 4
+	if paneWidth < 24 {
+		paneWidth = 24
+	}
 	paneHeight := m.height - 8
+	if paneHeight < 8 {
+		paneHeight = 8
+	}
 
 	// --- Left Pane: Explorer ---
 	expTitle := "Root Catalogs"
@@ -522,6 +535,9 @@ func (m model) View() string {
 		
 		visibleMsgs := m.messages
 		maxRows := paneHeight - 6
+		if maxRows < 1 {
+			maxRows = 1
+		}
 		if len(visibleMsgs) > maxRows {
 			visibleMsgs = visibleMsgs[len(visibleMsgs)-maxRows:]
 		}
@@ -560,7 +576,13 @@ func (m model) View() string {
 		rightPaneContent = meshContent
 	case 2:
 		swarmContent := navBar
-		for _, v := range m.downloads {
+		dlKeys := make([]string, 0, len(m.downloads))
+		for k := range m.downloads {
+			dlKeys = append(dlKeys, k)
+		}
+		sort.Strings(dlKeys)
+		for _, k := range dlKeys {
+			v := m.downloads[k]
 			percent := 0.0
 			if v.TotalChunks > 0 {
 				percent = float64(v.DownloadedChunks) / float64(v.TotalChunks) * 100.0
@@ -591,7 +613,7 @@ func (m model) View() string {
 	layout := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
 
 	// Bottom Output
-	footer := "\n" + m.input.View() + "\n\n" + systemStyle.Render("Type to chat. Up/Down to Navigate. Enter to Open. Ctrl+C to Quit.")
+	footer := "\n" + m.input.View() + "\n\n" + systemStyle.Render("Type to chat. Tab to Switch View. Up/Down to Navigate. Enter to Open. Ctrl+C to Quit.")
 
 	return lipgloss.NewStyle().Padding(1, 2).Render(layout + footer)
 }

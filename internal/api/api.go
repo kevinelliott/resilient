@@ -52,6 +52,8 @@ type Server struct {
 	ingestMu         sync.RWMutex
 	activeIngestions map[string]map[string]interface{}
 	triggerBootstrap func() error
+	stopCh           chan struct{}
+	stopOnce         sync.Once
 }
 
 type progressReader struct {
@@ -114,9 +116,11 @@ func New(apiHost string, port int, webDir string, host host.Host, startTime time
 		eventBus:         NewEventBus(),
 		activeIngestions: make(map[string]map[string]interface{}),
 		triggerBootstrap: bootstrapCb,
+		stopCh:           make(chan struct{}),
 	}
 
 	// Basic endpoints
+	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/info", s.handleInfo)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/peers", s.handlePeers)
@@ -153,9 +157,13 @@ func New(apiHost string, port int, webDir string, host host.Host, startTime time
 		ticker := time.NewTicker(2500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			<-ticker.C
-			payload := s.buildPeersPayload()
-			s.PublishEvent("mesh_state", payload)
+			select {
+			case <-s.stopCh:
+				return
+			case <-ticker.C:
+				payload := s.buildPeersPayload()
+				s.PublishEvent("mesh_state", payload)
+			}
 		}
 	}()
 
@@ -172,7 +180,14 @@ func (s *Server) Start() error {
 
 func (s *Server) Stop(ctx context.Context) error {
 	log.Println("Stopping API server...")
+	s.stopOnce.Do(func() { close(s.stopCh) })
 	return s.srv.Shutdown(ctx)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	setCORS(w)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
 func (s *Server) PublishEvent(eventType string, payload interface{}) {

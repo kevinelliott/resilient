@@ -41,6 +41,30 @@ func New(baseDir string) (*Store, error) {
 	}, nil
 }
 
+// Close releases underlying zstd encoder and decoder resources.
+func (s *Store) Close() {
+	if s.enc != nil {
+		s.enc.Close()
+	}
+	if s.dec != nil {
+		s.dec.Close()
+	}
+}
+
+// isValidHash strictly validates a lowercase/hex SHA-256 hash to prevent path traversal.
+func isValidHash(hashStr string) bool {
+	if len(hashStr) != 64 {
+		return false
+	}
+	for i := 0; i < len(hashStr); i++ {
+		c := hashStr[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // GetStoreDir returns the underlying directory on disk where CAS objects are saved
 func (s *Store) GetStoreDir() string {
 	return s.baseDir
@@ -73,7 +97,27 @@ func (s *Store) WriteChunk(data []byte) (string, error) {
 		return hashStr, nil
 	}
 
-	if err := os.WriteFile(filePath, compressed, 0644); err != nil {
+	// Atomic write via temporary file in the same directory so power loss cannot leave a corrupt chunk
+	tmpFile, err := os.CreateTemp(dirPath, hashStr+".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(compressed); err != nil {
+		tmpFile.Close()
+		os.Remove(tmpPath)
+		return "", err
+	}
+	if err := tmpFile.Close(); err != nil {
+		os.Remove(tmpPath)
+		return "", err
+	}
+	if err := os.Chmod(tmpPath, 0644); err != nil {
+		os.Remove(tmpPath)
+		return "", err
+	}
+	if err := os.Rename(tmpPath, filePath); err != nil {
+		os.Remove(tmpPath)
 		return "", err
 	}
 
@@ -82,7 +126,7 @@ func (s *Store) WriteChunk(data []byte) (string, error) {
 
 // HasChunk checks if a chunk already exists locally to avoid downloading it again
 func (s *Store) HasChunk(hashStr string) bool {
-	if len(hashStr) < 4 {
+	if !isValidHash(hashStr) {
 		return false
 	}
 	filePath := filepath.Join(s.baseDir, hashStr[:2], hashStr[2:4], hashStr)
@@ -92,8 +136,8 @@ func (s *Store) HasChunk(hashStr string) bool {
 
 // ReadChunk reads and decompresses a chunk by its hash
 func (s *Store) ReadChunk(hashStr string) ([]byte, error) {
-	if len(hashStr) < 4 {
-		return nil, fmt.Errorf("invalid hash length")
+	if !isValidHash(hashStr) {
+		return nil, fmt.Errorf("invalid hash format")
 	}
 
 	filePath := filepath.Join(s.baseDir, hashStr[:2], hashStr[2:4], hashStr)

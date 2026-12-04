@@ -30,7 +30,7 @@ func SetupBLEBroadcaster(ctx context.Context, apiPort int) error {
 	}
 	ble.SetDefaultDevice(device)
 
-	handoffPayload := fmt.Sprintf(`{"ip":"127.0.0.1","port":%d,"ssid":"Resilient-AdHoc","pass":"vaultnet"}`, apiPort)
+	handoffPayload := fmt.Sprintf(`{"ip":"%s","port":%d,"ssid":"Resilient-AdHoc","pass":"vaultnet"}`, detectLocalIPv4(), apiPort)
 
 	svc := ble.NewService(macOSServiceUUID)
 	char := svc.NewCharacteristic(macOSCharUUID)

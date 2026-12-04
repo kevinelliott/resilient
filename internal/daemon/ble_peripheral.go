@@ -29,7 +29,7 @@ func SetupBLEBroadcaster(ctx context.Context, apiPort int) error {
 
 	// Payload data: This provides the Captive Portal or Web Bluetooth PWA client
 	// with the credentials needed to join the ad-hoc local network.
-	handoffPayload := fmt.Sprintf(`{"ip":"127.0.0.1","port":%d,"ssid":"Resilient-AdHoc","pass":"vaultnet"}`, apiPort)
+	handoffPayload := fmt.Sprintf(`{"ip":"%s","port":%d,"ssid":"Resilient-AdHoc","pass":"vaultnet"}`, detectLocalIPv4(), apiPort)
 
 	// Add the Primary Service
 	err := adapter.AddService(&bluetooth.Service{
