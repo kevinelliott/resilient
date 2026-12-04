@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"sync"
 
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/libp2p/go-libp2p/core/host"
@@ -13,16 +14,19 @@ import (
 const CatalogAnnounceTopic = "/resilient/catalog/announce"
 
 type CatalogAnnouncer struct {
-	ctx   context.Context
-	h     host.Host
-	topic *pubsub.Topic
-	sub   *pubsub.Subscription
-	s     *store.Store
+	ctx     context.Context
+	h       host.Host
+	topic   *pubsub.Topic
+	sub     *pubsub.Subscription
+	s       *store.Store
+	pubMu   sync.RWMutex
+	publish func(string, interface{})
 }
 
 type CatalogBundle struct {
-	Catalog *store.Catalog `json:"catalog"`
-	Files   []*store.File  `json:"files"`
+	Catalog *store.Catalog  `json:"catalog"`
+	Bundles []*store.Bundle `json:"bundles,omitempty"`
+	Files   []*store.File   `json:"files"`
 }
 
 func setupCatalogAnnouncer(ctx context.Context, h host.Host, ps *pubsub.PubSub, s *store.Store) (*CatalogAnnouncer, error) {
@@ -48,6 +52,22 @@ func setupCatalogAnnouncer(ctx context.Context, h host.Host, ps *pubsub.PubSub, 
 	return ca, nil
 }
 
+// SetEventPublisher wires an SSE/event broadcaster notified when remote catalogs are synced.
+func (ca *CatalogAnnouncer) SetEventPublisher(fn func(string, interface{})) {
+	ca.pubMu.Lock()
+	ca.publish = fn
+	ca.pubMu.Unlock()
+}
+
+func (ca *CatalogAnnouncer) emit(eventType string, payload interface{}) {
+	ca.pubMu.RLock()
+	fn := ca.publish
+	ca.pubMu.RUnlock()
+	if fn != nil {
+		fn(eventType, payload)
+	}
+}
+
 func (ca *CatalogAnnouncer) readLoop() {
 	for {
 		msg, err := ca.sub.Next(ca.ctx)
@@ -66,12 +86,17 @@ func (ca *CatalogAnnouncer) readLoop() {
 			continue
 		}
 
-		// Save the catalog and its files
+		// Save the catalog, all nested folders/bundles, and all files
 		if bndl.Catalog != nil {
 			isNew := !ca.s.HasCatalog(bndl.Catalog.ID)
 
 			if err := ca.s.InsertCatalog(bndl.Catalog); err != nil {
 				log.Printf("Failed to insert received catalog %s: %v", bndl.Catalog.ID, err)
+			}
+			for _, b := range bndl.Bundles {
+				if err := ca.s.InsertBundle(b); err != nil {
+					log.Printf("Failed to insert received bundle %s: %v", b.ID, err)
+				}
 			}
 			for _, f := range bndl.Files {
 				if err := ca.s.InsertFile(f); err != nil {
@@ -81,35 +106,31 @@ func (ca *CatalogAnnouncer) readLoop() {
 			if isNew {
 				log.Printf("Received & stored NEW catalog: %s from %s", bndl.Catalog.Name, msg.ReceivedFrom.String())
 			}
+			ca.emit("catalog_updated", bndl.Catalog)
 		}
 	}
 }
 
-// Announce broadcasts a given catalog and its files to the network
+// Announce broadcasts a given catalog, its nested folders/bundles, and all its files to the network.
 func (ca *CatalogAnnouncer) Announce(catalogID string) error {
-	cats, err := ca.s.GetCatalogs()
+	targetCat, err := ca.s.GetCatalogByID(catalogID)
 	if err != nil {
-		return err
-	}
-	var targetCat *store.Catalog
-	for _, c := range cats {
-		if c.ID == catalogID {
-			targetCat = c
-			break
-		}
-	}
-	
-	if targetCat == nil {
 		return nil // Not found
 	}
 
-	files, err := ca.s.GetFilesForCatalog(catalogID)
+	bundles, err := ca.s.GetAllBundlesForCatalog(catalogID)
+	if err != nil {
+		return err
+	}
+
+	files, err := ca.s.GetAllFilesForCatalog(catalogID)
 	if err != nil {
 		return err
 	}
 
 	bndl := CatalogBundle{
 		Catalog: targetCat,
+		Bundles: bundles,
 		Files:   files,
 	}
 

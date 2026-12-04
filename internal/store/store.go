@@ -312,6 +312,25 @@ func (s *Store) GetBundlesForBundle(bundleID string) ([]*Bundle, error) {
 	return bundles, nil
 }
 
+// GetAllBundlesForCatalog returns all bundles/folders belonging to a catalog at any nesting depth.
+func (s *Store) GetAllBundlesForCatalog(catalogID string) ([]*Bundle, error) {
+	rows, err := s.db.Query("SELECT id, catalog_id, COALESCE(parent_bundle_id, ''), COALESCE(type, 'bundle'), name, description, created_at FROM bundles WHERE catalog_id = ? ORDER BY created_at ASC", catalogID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var bundles []*Bundle
+	for rows.Next() {
+		var b Bundle
+		if err := rows.Scan(&b.ID, &b.CatalogID, &b.ParentBundleID, &b.Type, &b.Name, &b.Description, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		bundles = append(bundles, &b)
+	}
+	return bundles, nil
+}
+
 func (s *Store) GetBundleByID(id string) (*Bundle, error) {
 	row := s.db.QueryRow("SELECT id, catalog_id, parent_bundle_id, COALESCE(type, 'bundle'), name, description, created_at FROM bundles WHERE id = ?", id)
 	var b Bundle
@@ -356,6 +375,25 @@ func (s *Store) GetFilesForCatalog(catalogID string) ([]*File, error) {
 
 func (s *Store) GetFilesForBundle(bundleID string) ([]*File, error) {
 	rows, err := s.db.Query("SELECT id, catalog_id, COALESCE(bundle_id, ''), COALESCE(title, ''), path, size, chunk_hashes, COALESCE(source_url, '') FROM files WHERE bundle_id = ?", bundleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var files []*File
+	for rows.Next() {
+		var f File
+		if err := rows.Scan(&f.ID, &f.CatalogID, &f.BundleID, &f.Title, &f.Path, &f.Size, &f.ChunkHashes, &f.SourceURL); err != nil {
+			return nil, err
+		}
+		files = append(files, &f)
+	}
+	return files, nil
+}
+
+// GetAllFilesForCatalog returns all files belonging to a catalog, including files nested in folders/bundles.
+func (s *Store) GetAllFilesForCatalog(catalogID string) ([]*File, error) {
+	rows, err := s.db.Query("SELECT id, catalog_id, COALESCE(bundle_id, ''), COALESCE(title, ''), path, size, chunk_hashes, COALESCE(source_url, '') FROM files WHERE catalog_id = ?", catalogID)
 	if err != nil {
 		return nil, err
 	}

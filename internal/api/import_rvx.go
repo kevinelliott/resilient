@@ -1,12 +1,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 
@@ -107,7 +107,7 @@ func (s *Server) handleInspectRVX(w http.ResponseWriter, r *http.Request) {
 	availableChunks := 0
 	for _, h := range meta.ChunkHashes {
 		// Check local CAS first
-		if _, err := os.Stat(s.cas.GetStoreDir() + "/" + h[:2] + "/" + h); err == nil {
+		if s.cas.HasChunk(h) {
 			availableChunks++
 			continue
 		}
@@ -208,7 +208,7 @@ func (s *Server) handleExecuteRVX(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				for _, nf := range newFiles {
-					go s.fetcher.FetchFileSwarm(r.Context(), pids, nf, s.PublishEvent)
+					go s.fetcher.FetchFileSwarm(context.Background(), pids, nf, s.PublishEvent)
 				}
 			}
 		}

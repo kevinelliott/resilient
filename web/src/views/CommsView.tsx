@@ -5,6 +5,7 @@ type SocialMessage = {
     id: string;
     topic: string;
     author_id: string;
+    recipient_id?: string;
     content: string;
     ref_target_id: string;
     created_at: number;
@@ -14,6 +15,7 @@ export function CommsView() {
     const [messages, setMessages] = useState<SocialMessage[]>([]);
     const [input, setInput] = useState('');
     const [targetPeer, setTargetPeer] = useState<string | null>(null);
+    const [selfNodeId, setSelfNodeId] = useState<string>('');
     const messagesEndRef = useRef<HTMLDivElement>(null);
 
     const fetchMessages = useCallback(() => {
@@ -25,10 +27,42 @@ export function CommsView() {
     }, [targetPeer]);
 
     useEffect(() => {
+        fetch('/api/info')
+            .then(res => res.json())
+            .then(data => {
+                if (data?.node_id) setSelfNodeId(data.node_id);
+            })
+            .catch(err => console.error("Failed to fetch node info", err));
+    }, []);
+
+    useEffect(() => {
         fetchMessages();
-        const interval = setInterval(fetchMessages, 2000);
-        return () => clearInterval(interval);
-    }, [fetchMessages]);
+
+        const events = new EventSource('/api/events');
+        events.addEventListener('chat_message', (e) => {
+            try {
+                const msg = JSON.parse(e.data) as SocialMessage;
+                const isDirect = Boolean(msg.recipient_id);
+                if (targetPeer) {
+                    if (!isDirect) return;
+                    const matchesPeer = msg.author_id === targetPeer || msg.recipient_id === targetPeer;
+                    if (!matchesPeer) return;
+                } else if (isDirect) {
+                    return;
+                }
+                setMessages(prev => {
+                    if (prev.some(existing => existing.id === msg.id)) return prev;
+                    return [...prev, msg];
+                });
+            } catch {
+                // Ignore malformed SSE chat frames
+            }
+        });
+
+        return () => {
+            events.close();
+        };
+    }, [fetchMessages, targetPeer]);
 
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -163,7 +197,7 @@ export function CommsView() {
                         {messages.map(msg => {
                             const date = new Date(msg.created_at * 1000);
                             const timeStr = `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
-                            const isSelf = msg.author_id.startsWith('Qm'); // Simplistic check for testing
+                            const isSelf = selfNodeId !== '' && msg.author_id === selfNodeId;
                             return (
                                 <div key={msg.id} className="flex flex-col group mt-4">
                                     <div className="flex items-center space-x-2 mb-1">

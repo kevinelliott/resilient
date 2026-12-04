@@ -33,9 +33,11 @@ type FileItem struct {
 }
 
 type Message struct {
-	AuthorID string `json:"author_id"`
-	Content  string `json:"content"`
-	Time     int64  `json:"created_at"`
+	ID          string `json:"id"`
+	AuthorID    string `json:"author_id"`
+	RecipientID string `json:"recipient_id"`
+	Content     string `json:"content"`
+	Time        int64  `json:"created_at"`
 }
 
 type Peer struct {
@@ -423,6 +425,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if dl.FileName == "" { dl.FileName = exist.FileName }
 			}
 			m.downloads[dl.FileID] = dl
+		} else if msg.Event == "chat_message" {
+			var incoming Message
+			if err := json.Unmarshal([]byte(msg.Data), &incoming); err == nil && incoming.RecipientID == "" {
+				duplicate := false
+				for _, existing := range m.messages {
+					if incoming.ID != "" && existing.ID == incoming.ID {
+						duplicate = true
+						break
+					}
+				}
+				if !duplicate {
+					m.messages = append(m.messages, incoming)
+				}
+			}
+		} else if msg.Event == "catalog_updated" {
+			cmds = append(cmds, fetchCatalogsCmd)
 		}
 		cmds = append(cmds, nextSSE(m.sse))
 	case contentMsg:

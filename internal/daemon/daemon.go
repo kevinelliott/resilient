@@ -136,6 +136,8 @@ func New(ctx context.Context, cfg *Config) (*Daemon, error) {
 	apiSrv := api.New(cfg.APIHost, cfg.APIPort, cfg.WebDir, h, time.Now(), s, cStore, cr, casSync, func() error {
 		return BootstrapDefaultData(s)
 	})
+	cr.SetEventPublisher(apiSrv.PublishEvent)
+	ca.SetEventPublisher(apiSrv.PublishEvent)
 
 	return &Daemon{
 		ctx:      ctx,

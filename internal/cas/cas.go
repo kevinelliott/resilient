@@ -70,6 +70,14 @@ func (s *Store) GetStoreDir() string {
 	return s.baseDir
 }
 
+// ChunkPath returns the validated two-level sharded filesystem path for a CAS chunk hash.
+func (s *Store) ChunkPath(hashStr string) (string, error) {
+	if !isValidHash(hashStr) {
+		return "", fmt.Errorf("invalid hash format")
+	}
+	return filepath.Join(s.baseDir, hashStr[:2], hashStr[2:4], hashStr), nil
+}
+
 // GetChunk mimics ReadChunk for external accessor interfaces
 func (s *Store) GetChunk(hashStr string) ([]byte, error) {
 	return s.ReadChunk(hashStr)

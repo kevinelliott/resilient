@@ -158,6 +158,71 @@ func TestVerifyFileEndpoint(t *testing.T) {
 	}
 }
 
+func TestExportRVXEndpoint(t *testing.T) {
+	srv, st, cs := newTestServer(t)
+
+	payload := []byte("portable-rvx-survival-document-content")
+	h1, err := cs.WriteChunk(payload)
+	if err != nil {
+		t.Fatalf("WriteChunk failed: %v", err)
+	}
+	hashesJSON, _ := json.Marshal([]string{h1})
+	if err := st.InsertFile(&store.File{
+		ID:          "rvx-file-1",
+		CatalogID:   "cat-rvx",
+		Title:       "Water Filter Guide",
+		Path:        "water.txt",
+		Size:        int64(len(payload)),
+		ChunkHashes: string(hashesJSON),
+	}); err != nil {
+		t.Fatalf("InsertFile failed: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/export?type=file&id=rvx-file-1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/export failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	body := rec.Body.Bytes()
+	if !bytes.HasPrefix(body, []byte("---RVX-EXPORT-V1---\n")) {
+		t.Fatalf("RVX output missing V1 magic header: %q", string(body[:min(40, len(body))]))
+	}
+	marker := []byte("\n---DATA-START---\n")
+	idx := bytes.Index(body, marker)
+	if idx == -1 || idx+len(marker) >= len(body) {
+		t.Fatal("RVX export missing DATA-START marker or binary chunk payload")
+	}
+	if !bytes.Contains(body[:idx], []byte("Water Filter Guide")) {
+		t.Fatal("RVX export header missing expected metadata")
+	}
+
+	// Round-trip via /api/inspect over HTTP Range requests to verify local CAS availability detection
+	rvxHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "water.rvx", time.Now(), bytes.NewReader(body))
+	}))
+	defer rvxHost.Close()
+
+	inspectReqPayload, _ := json.Marshal(map[string]string{"url": rvxHost.URL + "/water.rvx"})
+	inspectRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(inspectRec, httptest.NewRequest(http.MethodPost, "/api/inspect", bytes.NewReader(inspectReqPayload)))
+	if inspectRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/inspect failed: code=%d body=%s", inspectRec.Code, inspectRec.Body.String())
+	}
+	var inspectRes struct {
+		MeshAvailability struct {
+			TotalChunks int `json:"total_chunks"`
+			LocalChunks int `json:"local_chunks"`
+		} `json:"mesh_availability"`
+	}
+	if err := json.Unmarshal(inspectRec.Body.Bytes(), &inspectRes); err != nil {
+		t.Fatalf("failed to decode /api/inspect response: %v", err)
+	}
+	if inspectRes.MeshAvailability.TotalChunks != 1 || inspectRes.MeshAvailability.LocalChunks != 1 {
+		t.Fatalf("expected 1/1 local chunk availability, got %+v", inspectRes.MeshAvailability)
+	}
+}
+
 func TestEventBusAndSSEShutdown(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	ts := httptest.NewServer(srv.srv.Handler)

@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 
 	"resilient/internal/store"
 )
@@ -150,7 +149,11 @@ func (s *Server) handleExportRVX(w http.ResponseWriter, r *http.Request) {
 	var totalPayloadSize int64
 
 	for _, h := range dedupedHashes {
-		chunkPath := filepath.Join(s.cas.GetStoreDir(), h[:2], h)
+		chunkPath, err := s.cas.ChunkPath(h)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Invalid chunk hash %s - cannot export", h), http.StatusBadRequest)
+			return
+		}
 		stat, err := os.Stat(chunkPath)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Missing chunk %s local dependency - cannot export", h), http.StatusInternalServerError)
@@ -198,7 +201,11 @@ func (s *Server) handleExportRVX(w http.ResponseWriter, r *http.Request) {
 
 	// Stream chunks directly from disk
 	for _, h := range dedupedHashes {
-		chunkPath := filepath.Join(s.cas.GetStoreDir(), h[:2], h)
+		chunkPath, err := s.cas.ChunkPath(h)
+		if err != nil {
+			log.Printf("Export stream error: invalid chunk hash %s", h)
+			continue
+		}
 		f, err := os.Open(chunkPath)
 		if err != nil {
 			log.Printf("Export stream error: failed to open chunk %s", h)
