@@ -1,111 +1,82 @@
 #!/usr/bin/env bash
 
-# Resilient Knowledge Vault - Universal Installer
-# Can be sourced directly from GitHub or curled from a local active mesh node.
+# Resilient Knowledge Vault - Universal Release Installer
+# Downloads the latest release archive from GitHub (or a local mesh node)
+# and installs vaultd, vault, and the Web UI assets.
 
-set -e
+set -euo pipefail
 
 echo "=========================================================="
-echo "      🚀 RESILIENT KNOWLEDGE VAULT INSTALLER 🚀         "
+echo "      RESILIENT KNOWLEDGE VAULT INSTALLER                 "
 echo "=========================================================="
 echo ""
 
-# 1. Detect Environment OS / Arch
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
 
 case "$ARCH" in
-    x86_64) ARCH="amd64" ;;
+    x86_64)        ARCH="amd64" ;;
     aarch64|arm64) ARCH="arm64" ;;
-    armv7l) ARCH="arm" ;;
+    armv7l|armv6l) ARCH="armv7" ;;
+    *)
+        echo "Error: unsupported architecture: $ARCH" >&2
+        exit 1
+        ;;
 esac
 
 echo "[*] Detected OS: $OS"
 echo "[*] Detected Architecture: $ARCH"
 
-# 2. Determine Download Source
-# If VAULT_NODE_HOST is provided, we fetch binaries via the local API instead of GitHub
-SOURCE_URL="https://github.com/resilient/vault/releases/latest/download"
-if [ ! -z "$VAULT_NODE_HOST" ]; then
-    echo "[*] Discovered active local Vault node at: $VAULT_NODE_HOST"
-    SOURCE_URL="http://$VAULT_NODE_HOST:8080/api/download"
+REPO="${VAULT_REPO:-kevinelliott/resilient}"
+ARCHIVE="resilient-${OS}-${ARCH}.tar.gz"
+
+if [[ -n "${VAULT_NODE_HOST:-}" ]]; then
+    DOWNLOAD_URL="http://${VAULT_NODE_HOST}:8080/api/download/${ARCHIVE}"
+    echo "[*] Fetching archive from local mesh node: $DOWNLOAD_URL"
 else
-    echo "[*] Fetching from public releases..."
+    DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ARCHIVE}"
+    echo "[*] Fetching release archive from GitHub: $DOWNLOAD_URL"
 fi
 
-# 3. Setup Install Directory
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+curl -fsSL "$DOWNLOAD_URL" -o "$TMP_DIR/$ARCHIVE"
+tar -xzf "$TMP_DIR/$ARCHIVE" -C "$TMP_DIR"
+
+if [[ "$OS" == "linux" ]] && [[ -x "$TMP_DIR/scripts/install-rpi.sh" ]]; then
+    echo "[*] Handing off to Linux / Raspberry Pi bare-metal installer..."
+    sudo "$TMP_DIR/scripts/install-rpi.sh"
+    exit 0
+fi
+
+# Fallback user-local installation (macOS / non-systemd Linux)
 INSTALL_DIR="/usr/local/bin"
 VAULT_DATA_DIR="$HOME/.resilient_vault"
+mkdir -p "$VAULT_DATA_DIR/cas" "$VAULT_DATA_DIR/web"
 
-echo "[*] Setting up Vault data directory at $VAULT_DATA_DIR"
-mkdir -p "$VAULT_DATA_DIR/db"
-mkdir -p "$VAULT_DATA_DIR/cas"
-
-# 4. Download Binaries
-echo "[*] Downloading vaultd daemon..."
-# curl -sL "$SOURCE_URL/vaultd-${OS}-${ARCH}" -o /tmp/vaultd
-# chmod +x /tmp/vaultd
-# sudo mv /tmp/vaultd "$INSTALL_DIR/vaultd"
-
-echo "[*] Downloading vault CLI/TUI..."
-# curl -sL "$SOURCE_URL/vault-${OS}-${ARCH}" -o /tmp/vault
-# chmod +x /tmp/vault
-# sudo mv /tmp/vault "$INSTALL_DIR/vault"
-
-# NOTE: Binaries are mocked for this script logic until CI/CD is active.
-echo "[✔] Binaries 'vaultd' and 'vault' theoretically installed to $INSTALL_DIR"
-
-# 5. Service Auto-Start Configuration (Systemd / Launchd)
-if [[ "$OS" == "linux" ]] && command -v systemctl >/dev/null 2>&1; then
-    echo "[*] Installing systemd service..."
-    # Create the service file in tmp, then copy it over
-    cat <<EOF > /tmp/vaultd.service
-[Unit]
-Description=Resilient Knowledge Vault Daemon
-After=network.target
-
-[Service]
-ExecStart=$INSTALL_DIR/vaultd --db $VAULT_DATA_DIR/vault.db --cas-dir $VAULT_DATA_DIR/cas --profile standard
-Restart=always
-User=$USER
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    sudo cp /tmp/vaultd.service /etc/systemd/system/vaultd.service
-    sudo systemctl daemon-reload
-    sudo systemctl enable vaultd
-    sudo systemctl start vaultd
-    echo "[✔] Systemd service started."
-elif [[ "$OS" == "darwin" ]]; then
-    # Mac launchd
-    echo "[*] Installing launchd service for macOS..."
-    # Not expanding full launchd plist here for brevity
-    echo "[✔] Launchd service stubbed."
+if [[ -d "$TMP_DIR/web/dist" ]]; then
+    rm -rf "$VAULT_DATA_DIR/web/dist"
+    cp -R "$TMP_DIR/web/dist" "$VAULT_DATA_DIR/web/dist"
 fi
+
+VAULTD_BIN="$(find "$TMP_DIR" -maxdepth 2 -type f -name 'vaultd*' | head -n 1)"
+VAULT_BIN="$(find "$TMP_DIR" -maxdepth 2 -type f -name 'vault-*' -o -name 'vault' | head -n 1)"
+
+chmod +x "$VAULTD_BIN" "$VAULT_BIN"
+sudo mv "$VAULTD_BIN" "$INSTALL_DIR/vaultd"
+sudo mv "$VAULT_BIN" "$INSTALL_DIR/vault"
 
 echo ""
 echo "=========================================================="
-echo "    ✅ INSTALLATION COMPLETE. WELCOME TO THE MESH.      "
+echo "    INSTALLATION COMPLETE. WELCOME TO THE MESH.           "
 echo "=========================================================="
+echo ""
+echo "Start daemon:"
+echo "  vaultd -db $VAULT_DATA_DIR/vault.db -cas-dir $VAULT_DATA_DIR/cas -web-dir $VAULT_DATA_DIR/web/dist"
 echo ""
 echo "Command Line / TUI:"
-echo "  Run 'vault tui' to explore the network."
+echo "  vault tui"
 echo ""
-echo "Web UI (Captive Portal):"
-echo "  The Web UI is now broadcasting locally at: http://127.0.0.1:8080"
-echo ""
-echo "Desktop Native Application (Tauri):"
-if [[ "$OS" == "darwin" ]]; then
-    echo "  For a native experience, download the .dmg from your web portal."
-elif [[ "$OS" == "linux" ]]; then
-    echo "  For a native experience, download the .AppImage or .deb from your web portal."
-else 
-    echo "  For a native experience, download the .exe from your web portal."
-fi
-echo ""
-
-# CGO dependencies for SQLite compilation on Linux
-if command -v apt-get &> /dev/null; then
-    sudo apt-get update && sudo apt-get install -y gcc g++
-fi
+echo "Web UI:"
+echo "  http://127.0.0.1:8080"

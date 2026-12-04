@@ -1,13 +1,13 @@
 # Stage 1: Build the React web frontend
-FROM node:20-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-builder
 WORKDIR /app/web
 COPY web/package*.json ./
-RUN npm install
+RUN npm ci
 COPY web/ ./
 RUN npm run build
 
 # Stage 2: Build the Go backend daemon and CLI
-FROM golang:1.24-alpine AS backend-builder
+FROM golang:1.26-alpine AS backend-builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download
@@ -20,21 +20,24 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /app/bin/vault ./cmd/v
 FROM alpine:latest
 WORKDIR /app
 
-# Install root certs for potential API/HTTPS egress
+# Install root certs for HTTPS egress
 RUN apk add --no-cache ca-certificates
 
-# Copy compiled frontend assets (daemon serves from ./web/dist)
+# Copy compiled frontend assets
 COPY --from=frontend-builder /app/web/dist ./web/dist
 
-# Copy the binaries to the PATH
+# Copy the binaries to PATH
 COPY --from=backend-builder /app/bin/vaultd /usr/local/bin/vaultd
 COPY --from=backend-builder /app/bin/vault /usr/local/bin/vault
 
-# Make a volume mount point for resilient data if needed
+RUN mkdir -p /app/data/cas
+
+# Persistent volume mount point for SQLite DB and CAS chunks
 VOLUME /app/data
 
-# API & Kademlia DHT / P2P Swarm Swarm Ports
-EXPOSE 8080 4001
+# API/Web UI & Kademlia DHT / P2P Swarm ports
+EXPOSE 8080 4001/tcp 4001/udp
 
-# Entrypoint daemon
+# Bind API to 0.0.0.0 inside container and persist data under /app/data
 ENTRYPOINT ["vaultd"]
+CMD ["-api-host", "0.0.0.0", "-db", "/app/data/vault.db", "-cas-dir", "/app/data/cas", "-web-dir", "/app/web/dist"]

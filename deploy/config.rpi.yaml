@@ -1,0 +1,33 @@
+# Resilient Knowledge Vault — Raspberry Pi 4 / Bare-Metal Field Configuration
+# Installed to /etc/resilient/config.yaml by scripts/install-rpi.sh
+
+daemon:
+  # Local SQLite database (WAL mode). For heavy offline archives, point db_path
+  # and cas_dir to an external USB SSD mount (e.g., /mnt/vault-ssd/...).
+  db_path: "/var/lib/resilient/vault.db"
+
+  # Immutable Content Addressable Storage (CAS) chunk store.
+  cas_dir: "/var/lib/resilient/cas"
+
+  # Compiled Web UI static bundle served by vaultd.
+  web_dir: "/opt/resilient/web/dist"
+
+  # Bind to all interfaces so phones/laptops on the local LAN or Pi Wi-Fi
+  # hotspot can open http://<pi-ip>:8080. Change to "127.0.0.1" for local-only.
+  api_host: "0.0.0.0"
+
+  # HTTP API & Web UI port.
+  api_port: 8080
+
+  # Libp2p mesh transport port (TCP, UDP QUIC, UDP WebRTC).
+  p2p_port: 4001
+
+  # Network profile:
+  #   "hub"      - Recommended for always-on Raspberry Pi field relay/seed nodes
+  #   "standard" - Normal desktop/laptop node
+  #   "stealth"  - Passive mode; disables mDNS, BLE beacon, and identity broadcasts
+  profile: "hub"
+
+client:
+  # Local daemon endpoint used by the `vault` CLI and `vault tui`.
+  api_url: "http://127.0.0.1:8080"

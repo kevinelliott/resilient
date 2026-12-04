@@ -58,6 +58,8 @@ func main() {
 	configPath := flag.String("config", "", "Path to a YAML configuration file")
 	dbPath := flag.String("db", "", "Path to the local SQLite database")
 	casDir := flag.String("cas-dir", "", "Path to the CAS storage directory")
+	webDir := flag.String("web-dir", "", "Path to the compiled Web UI directory")
+	apiHost := flag.String("api-host", "", "Host/interface for the HTTP API (e.g. 127.0.0.1 or 0.0.0.0)")
 	apiPort := flag.Int("api-port", 0, "Port for the local HTTP API")
 	p2pPort := flag.Int("p2p-port", 0, "Port for libp2p networking")
 	profile := flag.String("profile", "", "Node profile: standard, hub, or stealth")
@@ -75,6 +77,12 @@ func main() {
 	}
 	if *casDir != "" {
 		cfg.Daemon.CASDir = *casDir
+	}
+	if *webDir != "" {
+		cfg.Daemon.WebDir = *webDir
+	}
+	if *apiHost != "" {
+		cfg.Daemon.APIHost = *apiHost
 	}
 	if *apiPort != 0 {
 		cfg.Daemon.APIPort = *apiPort
@@ -95,6 +103,8 @@ func main() {
 	d, err := daemon.New(ctx, &daemon.Config{
 		DBPath:  cfg.Daemon.DBPath,
 		CASDir:  cfg.Daemon.CASDir,
+		WebDir:  cfg.Daemon.WebDir,
+		APIHost: cfg.Daemon.APIHost,
 		APIPort: cfg.Daemon.APIPort,
 		P2PPort: cfg.Daemon.P2PPort,
 		Profile: cfg.Daemon.Profile,

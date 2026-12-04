@@ -25,6 +25,8 @@ const identityProtocol = "/resilient/identity/1.0.0"
 type Config struct {
 	DBPath  string
 	CASDir  string
+	WebDir  string
+	APIHost string
 	APIPort int
 	P2PPort int
 	Profile string // "hub", "stealth", "standard"
@@ -95,7 +97,7 @@ func New(ctx context.Context, cfg *Config) (*Daemon, error) {
 	}
 
 	// Initialize Kademlia DHT
-	kDHT, err := dht.New(ctx, h)
+	kDHT, err := dht.New(h)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create DHT: %w", err)
 	}
@@ -131,7 +133,7 @@ func New(ctx context.Context, cfg *Config) (*Daemon, error) {
 	}
 
 	// Initialize the API server
-	apiSrv := api.New(cfg.APIPort, h, time.Now(), s, cStore, cr, casSync, func() error {
+	apiSrv := api.New(cfg.APIHost, cfg.APIPort, cfg.WebDir, h, time.Now(), s, cStore, cr, casSync, func() error {
 		return BootstrapDefaultData(s)
 	})
 

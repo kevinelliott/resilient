@@ -15,6 +15,8 @@ type Config struct {
 type DaemonConfig struct {
 	DBPath  string `yaml:"db_path"`
 	CASDir  string `yaml:"cas_dir"`
+	WebDir  string `yaml:"web_dir"`
+	APIHost string `yaml:"api_host"`
 	APIPort int    `yaml:"api_port"`
 	P2PPort int    `yaml:"p2p_port"`
 	Profile string `yaml:"profile"`
@@ -37,7 +39,14 @@ daemon:
   # Path to the immutable CAS (Content Addressable Storage) directory.
   # cas_dir: "vault_cas"
 
-  # Port to expose the local HTTP API and Web UI (Localhost only natively).
+  # Path to the compiled Web UI assets directory (web/dist).
+  # web_dir: "web/dist"
+
+  # Interface address for the HTTP API and Web UI.
+  # Use "127.0.0.1" for local-only access or "0.0.0.0" for LAN / Raspberry Pi hotspot access.
+  # api_host: "127.0.0.1"
+
+  # Port to expose the local HTTP API and Web UI.
   # api_port: 8080
 
   # Port to bind the Libp2p network mesh listener (TCP, UDP QUIC, UDP WebRTC).
@@ -57,6 +66,8 @@ func DefaultConfig() *Config {
 		Daemon: DaemonConfig{
 			DBPath:  "vault.db",
 			CASDir:  "vault_cas",
+			WebDir:  "web/dist",
+			APIHost: "127.0.0.1",
 			APIPort: 8080,
 			P2PPort: 4001,
 			Profile: "standard",

@@ -11,13 +11,27 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        goos: [linux, darwin, windows]
-        goarch: [amd64, arm64]
-        # Skip Windows ARM64 for now
-        exclude:
-          - goos: windows
+        include:
+          - goos: linux
+            goarch: amd64
+            arch_label: amd64
+          - goos: linux
             goarch: arm64
-    
+            arch_label: arm64
+          - goos: linux
+            goarch: arm
+            goarm: '7'
+            arch_label: armv7
+          - goos: darwin
+            goarch: amd64
+            arch_label: amd64
+          - goos: darwin
+            goarch: arm64
+            arch_label: arm64
+          - goos: windows
+            goarch: amd64
+            arch_label: amd64
+
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -25,46 +39,52 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          
+          node-version: 22
+
       - name: Build Web UI
         run: |
           cd web
-          npm install
+          npm ci
           npm run build
-          
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
-          
+          go-version: '1.26'
+
       - name: Build Final Daemon & CLI
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: '0'
         run: |
           mkdir -p build
           EXT=""
           if [ "${{ matrix.goos }}" = "windows" ]; then EXT=".exe"; fi
-          go build -ldflags="-s -w" -o build/vaultd-${{ matrix.goos }}-${{ matrix.goarch }}$EXT ./cmd/vaultd
-          go build -ldflags="-s -w" -o build/vault-${{ matrix.goos }}-${{ matrix.goarch }}$EXT ./cmd/vault
+          go build -ldflags="-s -w" -o build/vaultd$EXT ./cmd/vaultd
+          go build -ldflags="-s -w" -o build/vault$EXT ./cmd/vault
 
       - name: Package Release Archive
         run: |
           mkdir -p release-pkg/web
-          # The binary expects to serve from ./web/dist relative to its execution path
           cp -r web/dist release-pkg/web/
           cp build/* release-pkg/
-          cp README.md release-pkg/ || true
-          cp LICENSE release-pkg/ || true
-          
+          cp README.md release-pkg/ 2>/dev/null || true
+          cp LICENSE release-pkg/ 2>/dev/null || true
+          if [ "${{ matrix.goos }}" = "linux" ]; then
+            mkdir -p release-pkg/deploy release-pkg/scripts
+            cp deploy/* release-pkg/deploy/
+            cp scripts/install-rpi.sh release-pkg/scripts/
+            chmod +x release-pkg/scripts/install-rpi.sh
+          fi
+
           cd release-pkg
-          tar -czvf ../resilient-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz *
+          tar -czvf ../resilient-${{ matrix.goos }}-${{ matrix.arch_label }}.tar.gz *
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          files: resilient-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+          files: resilient-${{ matrix.goos }}-${{ matrix.arch_label }}.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

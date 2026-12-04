@@ -37,6 +37,7 @@ type Fetcher interface {
 }
 
 type Server struct {
+	apiHost          string
 	port             int
 	nodeID           string
 	startTime        time.Time
@@ -91,10 +92,17 @@ func (pr *progressReader) Read(p []byte) (n int, err error) {
 	return n, err
 }
 
-func New(port int, host host.Host, startTime time.Time, store *store.Store, casStore *cas.Store, pub Publisher, fetcher Fetcher, bootstrapCb func() error) *Server {
+func New(apiHost string, port int, webDir string, host host.Host, startTime time.Time, store *store.Store, casStore *cas.Store, pub Publisher, fetcher Fetcher, bootstrapCb func() error) *Server {
 	mux := http.NewServeMux()
-	
+	if apiHost == "" {
+		apiHost = "127.0.0.1"
+	}
+	if webDir == "" {
+		webDir = "web/dist"
+	}
+
 	s := &Server{
+		apiHost:          apiHost,
 		port:             port,
 		nodeID:           host.ID().String(),
 		startTime:        startTime,
@@ -132,12 +140,12 @@ func New(port int, host host.Host, startTime time.Time, store *store.Store, casS
 	mux.HandleFunc("/api/verify", s.handleVerifyFile)
 
 	// Serve static frontend assets
-	fs := http.FileServer(http.Dir("web/dist"))
+	fs := http.FileServer(http.Dir(webDir))
 	mux.Handle("/", fs)
 
 	s.srv = &http.Server{
-		Addr:    fmt.Sprintf("127.0.0.1:%d", port),
-		Handler:mux,
+		Addr:    fmt.Sprintf("%s:%d", apiHost, port),
+		Handler: mux,
 	}
 
 	// Telemetry Background Ticker
@@ -155,7 +163,7 @@ func New(port int, host host.Host, startTime time.Time, store *store.Store, casS
 }
 
 func (s *Server) Start() error {
-	log.Printf("Starting local API server on http://127.0.0.1:%d", s.port)
+	log.Printf("Starting API server on http://%s:%d", s.apiHost, s.port)
 	if err := s.srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return fmt.Errorf("api server error: %w", err)
 	}

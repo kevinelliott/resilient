@@ -1,0 +1,35 @@
+[Unit]
+Description=Resilient Knowledge Vault Daemon
+Documentation=https://github.com/kevinelliott/resilient
+After=network-online.target bluetooth.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=resilient
+Group=resilient
+# Allow access to USB LoRa serial adapters (/dev/ttyUSB*) and BlueZ BLE adapter
+SupplementaryGroups=dialout bluetooth
+WorkingDirectory=/opt/resilient
+ExecStart=/usr/local/bin/vaultd -config /etc/resilient/config.yaml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# File descriptor & memory tuning for libp2p mesh + SQLite WAL on Raspberry Pi
+LimitNOFILE=65536
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/resilient
+
+# Standard logging to systemd journal (view via: journalctl -u vaultd -f)
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vaultd
+
+[Install]
+WantedBy=multi-user.target

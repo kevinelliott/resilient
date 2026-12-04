@@ -24,7 +24,7 @@ func SetupBLEBroadcaster(ctx context.Context, apiPort int) error {
 			log.Println("Vault is trying to broadcast its address to offline peers.")
 			log.Println("If you did not receive an OS prompt, please grant access manually:")
 			log.Println("System Settings -> Privacy & Security -> Bluetooth -> [Your Terminal]")
-			log.Println("================================================================\n")
+			log.Println("================================================================")
 		}
 		return fmt.Errorf("failed to initialize macOS BLE device: %w", err)
 	}
