@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChunkWriteReadAndVerify(t *testing.T) {
@@ -151,5 +152,60 @@ func TestCASStats(t *testing.T) {
 	}
 	if count != 2 || totalBytes <= 0 {
 		t.Fatalf("expected 2 chunks with positive bytes, got count=%d bytes=%d", count, totalBytes)
+	}
+}
+
+func TestCASDeleteAndPrune(t *testing.T) {
+	store, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New CAS store failed: %v", err)
+	}
+	defer store.Close()
+
+	h1, err := store.WriteChunk([]byte("oldest-" + strings.Repeat("1", 4096)))
+	if err != nil {
+		t.Fatalf("WriteChunk 1 failed: %v", err)
+	}
+	h2, err := store.WriteChunk([]byte("middle-" + strings.Repeat("2", 4096)))
+	if err != nil {
+		t.Fatalf("WriteChunk 2 failed: %v", err)
+	}
+	h3, err := store.WriteChunk([]byte("newest-" + strings.Repeat("3", 4096)))
+	if err != nil {
+		t.Fatalf("WriteChunk 3 failed: %v", err)
+	}
+
+	// Set deterministic modTimes so h1 is oldest and h3 is newest
+	now := time.Now()
+	p1, _ := store.ChunkPath(h1)
+	p2, _ := store.ChunkPath(h2)
+	p3, _ := store.ChunkPath(h3)
+	_ = os.Chtimes(p1, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+	_ = os.Chtimes(p2, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
+	_ = os.Chtimes(p3, now.Add(-1*time.Hour), now.Add(-1*time.Hour))
+
+	info3, err := os.Stat(p3)
+	if err != nil {
+		t.Fatalf("stat p3 failed: %v", err)
+	}
+
+	// Prune down to fit only the newest chunk
+	removed, freed, err := store.Prune(info3.Size())
+	if err != nil {
+		t.Fatalf("Prune failed: %v", err)
+	}
+	if removed != 2 || freed <= 0 {
+		t.Fatalf("expected 2 chunks pruned, got removed=%d freed=%d", removed, freed)
+	}
+	if store.HasChunk(h1) || store.HasChunk(h2) || !store.HasChunk(h3) {
+		t.Fatalf("expected only newest chunk h3 retained (h1=%v h2=%v h3=%v)", store.HasChunk(h1), store.HasChunk(h2), store.HasChunk(h3))
+	}
+
+	// DeleteChunk removes h3 cleanly
+	if err := store.DeleteChunk(h3); err != nil {
+		t.Fatalf("DeleteChunk failed: %v", err)
+	}
+	if store.HasChunk(h3) {
+		t.Fatal("expected h3 to be deleted")
 	}
 }

@@ -1,4 +1,4 @@
-import { Folder, FolderPlus, FileText, DownloadCloud, Database, ArchiveX, Plus, Link as LinkIcon, ChevronRight, X, Package, ShieldCheck, Share2, Globe, Activity } from 'lucide-react';
+import { Folder, FolderPlus, FileText, DownloadCloud, Database, ArchiveX, Plus, Link as LinkIcon, ChevronRight, X, Package, ShieldCheck, Share2, Globe, Activity, Search, Wrench } from 'lucide-react';
 import { useState, useEffect, useCallback } from 'react';
 import { CopyableID } from '../components/CopyableID';
 
@@ -63,6 +63,10 @@ export function VaultView() {
     const [isIngesting, setIsIngesting] = useState<{ [key: string]: { active: boolean; percent?: number } }>({});
     const [refreshTrigger, setRefreshTrigger] = useState(0);
     const [activePeerCount, setActivePeerCount] = useState(0);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchResults, setSearchResults] = useState<{ catalogs: Catalog[]; bundles: Bundle[]; files: FileItem[] } | null>(null);
+    const [isSearching, setIsSearching] = useState(false);
+    const [isRepairing, setIsRepairing] = useState<Record<string, boolean>>({});
 
     const fetchCatalogs = useCallback(() => {
         setIsSyncing(true);
@@ -106,6 +110,28 @@ export function VaultView() {
     useEffect(() => {
         fetchCatalogs();
     }, [fetchCatalogs]);
+
+    useEffect(() => {
+        const trimmed = searchQuery.trim();
+        if (!trimmed) {
+            setSearchResults(null);
+            setIsSearching(false);
+            return;
+        }
+        setIsSearching(true);
+        const timer = setTimeout(() => {
+            fetch(`/api/search?q=${encodeURIComponent(trimmed)}`)
+                .then(res => res.json())
+                .then(data => setSearchResults({
+                    catalogs: data?.catalogs || [],
+                    bundles: data?.bundles || [],
+                    files: data?.files || []
+                }))
+                .catch(err => console.error("Search failed", err))
+                .finally(() => setIsSearching(false));
+        }, 200);
+        return () => clearTimeout(timer);
+    }, [searchQuery]);
 
     useEffect(() => {
         fetch('/api/peers')
@@ -379,6 +405,23 @@ export function VaultView() {
             });
     };
 
+    const handleRepair = (fileId: string) => {
+        setIsRepairing(prev => ({ ...prev, [fileId]: true }));
+        fetch('/api/repair', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ file_id: fileId })
+        })
+            .then(res => res.json())
+            .then(() => {
+                handleVerify(fileId);
+            })
+            .catch(err => console.error("Repair failed", err))
+            .finally(() => {
+                setIsRepairing(prev => ({ ...prev, [fileId]: false }));
+            });
+    };
+
     const handleFetchBundle = (bundleId: string) => {
         // Fetch all files for this bundle and initiate download requests for each piece
         fetch(`/api/bundles/${bundleId}`)
@@ -405,7 +448,26 @@ export function VaultView() {
                     <h2 className="text-2xl font-bold uppercase tracking-widest text-bbs-cyan drop-shadow-[0_0_8px_var(--color-bbs-cyan-dim)]">Vault Explorer</h2>
                     <p className="text-bbs-muted text-sm mt-1">Local Addressable Storage & Remote Catalogs</p>
                 </div>
-                <div className="flex space-x-3">
+                <div className="flex items-center space-x-3">
+                    <div className="relative">
+                        <Search size={14} className="absolute left-2.5 top-2.5 text-bbs-muted pointer-events-none" />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={e => setSearchQuery(e.target.value)}
+                            placeholder="Search vault..."
+                            className="bg-black border border-bbs-panel focus:border-bbs-cyan outline-none pl-8 pr-7 py-1.5 text-xs text-bbs-text placeholder-bbs-muted/60 rounded-sm w-48 focus:w-64 transition-all"
+                        />
+                        {searchQuery && (
+                            <button
+                                onClick={() => setSearchQuery('')}
+                                className="absolute right-2 top-2 text-bbs-muted hover:text-white"
+                                title="Clear search"
+                            >
+                                <X size={12} />
+                            </button>
+                        )}
+                    </div>
                     <button onClick={() => setShowNewCatModal(true)} className="bbs-button text-xs flex items-center space-x-1">
                         <Plus size={14} />
                         <span>New Catalog</span>
@@ -442,7 +504,99 @@ export function VaultView() {
 
                 {/* Right pane: Inner Contents Explorer */}
                 <div className="col-span-3 pl-2 flex flex-col space-y-3 overflow-hidden">
-                    {!activeCatalog ? (
+                    {searchQuery.trim() ? (
+                        <div className="flex-1 overflow-y-auto space-y-4 pr-2 custom-scrollbar">
+                            <div className="flex items-center justify-between bg-bbs-panel/20 p-2 border border-bbs-cyan/40 rounded text-xs">
+                                <span className="text-bbs-cyan font-bold uppercase tracking-wider">
+                                    {isSearching ? 'Searching vault...' : `Search Results for "${searchQuery.trim()}"`}
+                                </span>
+                                <button onClick={() => setSearchQuery('')} className="text-bbs-muted hover:text-white uppercase text-[10px]">
+                                    Close Search
+                                </button>
+                            </div>
+                            {searchResults && searchResults.catalogs.length === 0 && searchResults.bundles.length === 0 && searchResults.files.length === 0 && !isSearching && (
+                                <div className="text-xs text-bbs-muted italic text-center p-8 border border-bbs-panel/40 rounded">
+                                    No matching catalogs, folders, or files found.
+                                </div>
+                            )}
+                            {searchResults && searchResults.catalogs.length > 0 && (
+                                <div className="space-y-1">
+                                    <div className="text-[10px] uppercase tracking-widest text-bbs-cyan font-bold">Catalogs ({searchResults.catalogs.length})</div>
+                                    {searchResults.catalogs.map(c => (
+                                        <button
+                                            key={c.id}
+                                            onClick={() => { setActiveCatalog(c); setActiveBundleChain([]); setSearchQuery(''); }}
+                                            className="w-full text-left p-2 border border-bbs-panel hover:border-bbs-cyan bg-black/40 flex items-center justify-between text-sm transition-colors"
+                                        >
+                                            <span className="flex items-center space-x-2 text-bbs-text"><Database size={14} className="text-bbs-cyan" /><span>{c.name}</span></span>
+                                            <span className="text-[10px] text-bbs-muted truncate max-w-xs">{c.description}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                            {searchResults && searchResults.bundles.length > 0 && (
+                                <div className="space-y-1">
+                                    <div className="text-[10px] uppercase tracking-widest text-bbs-amber font-bold">Folders &amp; Bundles ({searchResults.bundles.length})</div>
+                                    {searchResults.bundles.map(b => (
+                                        <button
+                                            key={b.id}
+                                            onClick={() => {
+                                                const parentCat = catalogs.find(c => c.id === b.catalog_id);
+                                                if (parentCat) {
+                                                    setActiveCatalog(parentCat);
+                                                    setActiveBundleChain([b]);
+                                                    setSearchQuery('');
+                                                }
+                                            }}
+                                            className="w-full text-left p-2 border border-bbs-panel hover:border-bbs-amber bg-black/40 flex items-center justify-between text-sm transition-colors"
+                                        >
+                                            <span className="flex items-center space-x-2 text-bbs-text"><Folder size={14} className="text-bbs-amber" /><span>{b.name}</span></span>
+                                            <span className="text-[10px] text-bbs-muted uppercase">{b.type || 'bundle'}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                            {searchResults && searchResults.files.length > 0 && (
+                                <div className="space-y-1">
+                                    <div className="text-[10px] uppercase tracking-widest text-bbs-green font-bold">Files ({searchResults.files.length})</div>
+                                    {searchResults.files.map(f => (
+                                        <div key={f.id} className="p-2 border border-bbs-panel hover:border-bbs-green/60 bg-black/40 flex items-center justify-between text-sm">
+                                            <div className="min-w-0 pr-3">
+                                                <div className="flex items-center space-x-2 text-bbs-text font-medium truncate">
+                                                    <FileText size={14} className="text-bbs-green shrink-0" />
+                                                    <span className="truncate">{f.title || f.path}</span>
+                                                </div>
+                                                <div className="text-[10px] font-mono text-bbs-muted truncate pl-6">{f.path} · {(f.size / 1024 / 1024).toFixed(2)} MB</div>
+                                            </div>
+                                            <div className="flex items-center space-x-2 shrink-0">
+                                                {f.chunk_hashes !== '[]' && (
+                                                    <button
+                                                        onClick={() => setActiveViewerUrl(`/api/archives/${f.id}/${f.path.match(/\.zim$/i) ? '' : ''}`)}
+                                                        className="bbs-button-cyan py-1 px-2 text-xs"
+                                                    >
+                                                        Open
+                                                    </button>
+                                                )}
+                                                <button
+                                                    onClick={() => {
+                                                        const parentCat = catalogs.find(c => c.id === f.catalog_id);
+                                                        if (parentCat) {
+                                                            setActiveCatalog(parentCat);
+                                                            setActiveBundleChain([]);
+                                                            setSearchQuery('');
+                                                        }
+                                                    }}
+                                                    className="bbs-button py-1 px-2 text-xs"
+                                                >
+                                                    Reveal
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    ) : !activeCatalog ? (
                         <div className="h-full flex items-center justify-center opacity-30 text-bbs-muted flex-col">
                             <Database size={48} className="mb-4" />
                             <p>Select a Catalog to begin exploration.</p>
@@ -548,10 +702,23 @@ export function VaultView() {
                                                                 <span>AWAITING INGESTION</span>
                                                             </div>
                                                         ) : verifyStatuses[f.id] ? (
-                                                            <div className={`text-[10px] px-2 py-0.5 rounded border ${verifyStatuses[f.id].status === 'valid' ? 'border-bbs-teal text-bbs-teal bg-bbs-teal/10' : 'border-bbs-red text-bbs-red bg-bbs-red/10'}`}>
-                                                                {verifyStatuses[f.id].status === 'valid' ?
-                                                                    `VALID (${verifyStatuses[f.id].valid}/${verifyStatuses[f.id].total} BLOCKS)` :
-                                                                    `CORRUPT (Valid: ${verifyStatuses[f.id].valid}, Missing: ${verifyStatuses[f.id].missing}, Corrupted: ${verifyStatuses[f.id].corrupted})`}
+                                                            <div className="flex items-center space-x-2">
+                                                                <div className={`text-[10px] px-2 py-0.5 rounded border ${verifyStatuses[f.id].status === 'valid' ? 'border-bbs-teal text-bbs-teal bg-bbs-teal/10' : 'border-bbs-red text-bbs-red bg-bbs-red/10'}`}>
+                                                                    {verifyStatuses[f.id].status === 'valid' ?
+                                                                        `VALID (${verifyStatuses[f.id].valid}/${verifyStatuses[f.id].total} BLOCKS)` :
+                                                                        `CORRUPT (Valid: ${verifyStatuses[f.id].valid}, Missing: ${verifyStatuses[f.id].missing}, Corrupted: ${verifyStatuses[f.id].corrupted})`}
+                                                                </div>
+                                                                {verifyStatuses[f.id].status !== 'valid' && (
+                                                                    <button
+                                                                        onClick={() => handleRepair(f.id)}
+                                                                        disabled={isRepairing[f.id]}
+                                                                        className="text-[10px] px-2 py-0.5 rounded border border-bbs-amber text-bbs-amber hover:bg-bbs-amber hover:text-black transition-colors flex items-center space-x-1 disabled:opacity-50"
+                                                                        title="Purge corrupted local chunks and re-leech from swarm"
+                                                                    >
+                                                                        <Wrench size={10} />
+                                                                        <span>{isRepairing[f.id] ? 'REPAIRING...' : 'REPAIR'}</span>
+                                                                    </button>
+                                                                )}
                                                             </div>
                                                         ) : (
                                                             <button

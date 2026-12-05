@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -379,6 +380,85 @@ func TestStatsEndpoint(t *testing.T) {
 	}
 	if stats["catalog_count"] != 1 || stats["file_count"] != 1 {
 		t.Fatalf("unexpected DB counts: %+v", stats)
+	}
+}
+
+func TestSearchRepairAndPruneEndpoints(t *testing.T) {
+	srv, st, cs := newTestServer(t)
+
+	hGood, err := cs.WriteChunk([]byte("good-radio-handbook-chunk"))
+	if err != nil {
+		t.Fatalf("WriteChunk good failed: %v", err)
+	}
+	hBad, err := cs.WriteChunk([]byte("to-be-corrupted-chunk"))
+	if err != nil {
+		t.Fatalf("WriteChunk bad failed: %v", err)
+	}
+	// Corrupt hBad on disk
+	badPath, err := cs.ChunkPath(hBad)
+	if err != nil {
+		t.Fatalf("ChunkPath failed: %v", err)
+	}
+	if err := os.WriteFile(badPath, []byte("not-valid-zstd-bytes"), 0644); err != nil {
+		t.Fatalf("corrupting chunk file failed: %v", err)
+	}
+
+	hashesJSON, _ := json.Marshal([]string{hGood, hBad})
+	_ = st.InsertCatalog(&store.Catalog{ID: "cat-sr", Name: "Amateur Radio Atlas", Description: "HF/VHF guides", CreatedAt: 1700000300})
+	_ = st.InsertBundle(&store.Bundle{ID: "bnd-sr", CatalogID: "cat-sr", Type: "folder", Name: "Antenna Schematics", CreatedAt: 1700000301})
+	_ = st.InsertFile(&store.File{ID: "file-sr", CatalogID: "cat-sr", BundleID: "bnd-sr", Title: "Dipole Radio Manual", Path: "dipole.pdf", Size: 42, ChunkHashes: string(hashesJSON)})
+
+	// 1. /api/search?q=radio should match catalog + file
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/search?q=radio", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/search failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var searchRes store.SearchResults
+	if err := json.Unmarshal(rec.Body.Bytes(), &searchRes); err != nil {
+		t.Fatalf("decode search response failed: %v", err)
+	}
+	if len(searchRes.Catalogs) != 1 || len(searchRes.Files) != 1 {
+		t.Fatalf("unexpected search results: %+v", searchRes)
+	}
+
+	// 2. /api/verify must distinguish corrupted=1 vs missing=0
+	rec = httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/verify", bytes.NewBufferString(`{"file_id":"file-sr"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/verify failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var verifyRes map[string]interface{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &verifyRes)
+	if verifyRes["status"] != "corrupted" || verifyRes["corrupted"] != float64(1) || verifyRes["missing"] != float64(0) || verifyRes["valid"] != float64(1) {
+		t.Fatalf("expected 1 valid / 1 corrupted / 0 missing, got %+v", verifyRes)
+	}
+
+	// 3. /api/repair purges the corrupted chunk while preserving the good chunk
+	rec = httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/repair", bytes.NewBufferString(`{"file_id":"file-sr"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/repair failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var repairRes map[string]interface{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &repairRes)
+	if repairRes["purged_chunks"] != float64(1) {
+		t.Fatalf("expected 1 purged chunk, got %+v", repairRes)
+	}
+	if cs.HasChunk(hBad) || !cs.HasChunk(hGood) {
+		t.Fatalf("expected hBad deleted and hGood retained (hBad=%v hGood=%v)", cs.HasChunk(hBad), cs.HasChunk(hGood))
+	}
+
+	// 4. /api/cas/prune with max_bytes=0 reclaims remaining chunk
+	rec = httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/cas/prune", bytes.NewBufferString(`{"max_bytes":0}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/cas/prune failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var pruneRes map[string]interface{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &pruneRes)
+	if pruneRes["removed_chunks"] != float64(1) || cs.HasChunk(hGood) {
+		t.Fatalf("expected remaining chunk pruned, got %+v", pruneRes)
 	}
 }
 

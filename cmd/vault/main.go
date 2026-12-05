@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"flag"
 
 	"resilient/internal/config"
@@ -45,6 +47,8 @@ func main() {
 		handleStats()
 	case "catalogs":
 		handleCatalogs()
+	case "search":
+		handleSearch(args[1:])
 	case "chat":
 		handleChat(args[1:])
 	case "peers":
@@ -77,6 +81,7 @@ func printUsage() {
 	fmt.Println("  status                           Check the status of the local daemon")
 	fmt.Println("  stats                            Show CAS storage, catalog, and peer metrics")
 	fmt.Println("  catalogs                         List all available catalogs")
+	fmt.Println("  search <query>                   Search catalogs, folders, and files")
 	fmt.Println("  peers                            List connected mesh peers")
 	fmt.Println("  config                           View the current node configuration")
 	fmt.Println("  bootstrap                        Trigger a fresh DHT network bootstrap")
@@ -168,6 +173,66 @@ func handleCatalogs() {
 			hash = hash[:10]
 		}
 		fmt.Printf("- %s (ID: %s) [Root: %s...]\n", c["name"], c["id"], hash)
+	}
+}
+
+func handleSearch(args []string) {
+	if len(args) == 0 {
+		fmt.Println("Usage: vault search <query>")
+		return
+	}
+	q := strings.Join(args, " ")
+	resp, err := http.Get(apiUrl + "/api/search?q=" + url.QueryEscape(q))
+	if err != nil {
+		fmt.Printf("Error contacting daemon: %v\n", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("Search failed: %s\n", resp.Status)
+		return
+	}
+
+	var res struct {
+		Catalogs []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"catalogs"`
+		Bundles []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"bundles"`
+		Files []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+			Path  string `json:"path"`
+			Size  int64  `json:"size"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		fmt.Printf("Failed to parse search response: %v\n", err)
+		return
+	}
+
+	fmt.Printf("Search results for %q:\n", q)
+	fmt.Println("--------------------------------")
+	for _, c := range res.Catalogs {
+		fmt.Printf("[CAT]  %s (ID: %s)\n", c.Name, c.ID)
+	}
+	for _, b := range res.Bundles {
+		fmt.Printf("[%s]  %s (ID: %s)\n", strings.ToUpper(b.Type), b.Name, b.ID)
+	}
+	for _, f := range res.Files {
+		label := f.Title
+		if label == "" {
+			label = f.Path
+		}
+		fmt.Printf("[FILE] %s (%s) [ID: %s]\n", label, formatBytes(float64(f.Size)), f.ID)
+	}
+	if len(res.Catalogs) == 0 && len(res.Bundles) == 0 && len(res.Files) == 0 {
+		fmt.Println("No matches found.")
 	}
 }
 

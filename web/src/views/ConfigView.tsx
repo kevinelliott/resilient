@@ -1,4 +1,4 @@
-import { Settings, HardDrive, Radio, Shield, Save, Map as MapIcon } from 'lucide-react';
+import { Settings, HardDrive, Radio, Shield, Save, Map as MapIcon, Trash2 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 
 type ConfigState = {
@@ -23,6 +23,8 @@ export function ConfigView() {
     });
     const [isSaving, setIsSaving] = useState(false);
     const [saveMessage, setSaveMessage] = useState<string | null>(null);
+    const [isPruning, setIsPruning] = useState(false);
+    const [pruneMessage, setPruneMessage] = useState<string | null>(null);
 
     useEffect(() => {
         fetch('/api/config')
@@ -52,6 +54,29 @@ export function ConfigView() {
                 setSaveMessage("SAVE ERROR");
             })
             .finally(() => setIsSaving(false));
+    };
+
+    const handlePruneCache = () => {
+        setIsPruning(true);
+        setPruneMessage(null);
+        fetch('/api/cas/prune', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        })
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
+            .then(data => {
+                const freedMB = ((data.freed_bytes || 0) / (1024 * 1024)).toFixed(2);
+                setPruneMessage(`Pruned ${data.removed_chunks || 0} chunks (${freedMB} MB reclaimed)`);
+            })
+            .catch(err => {
+                console.error("Failed to prune CAS cache", err);
+                setPruneMessage("Cache prune failed");
+            })
+            .finally(() => setIsPruning(false));
     };
 
     return (
@@ -149,6 +174,20 @@ export function ConfigView() {
                                 <div className="w-20 text-right font-mono text-bbs-cyan font-bold">{config.cas_limit_gb} GB</div>
                             </div>
                             <p className="text-xs text-bbs-muted mt-2 italic">When cache reaches limit, the daemon will prune the least recently accessed chunks (excluding pinned catalogs).</p>
+                            <div className="mt-4 flex items-center space-x-3">
+                                <button
+                                    type="button"
+                                    onClick={handlePruneCache}
+                                    disabled={isPruning}
+                                    className="bbs-button-amber text-xs flex items-center space-x-2 disabled:opacity-50"
+                                >
+                                    <Trash2 size={14} />
+                                    <span>{isPruning ? 'PRUNING...' : 'PRUNE CACHE NOW'}</span>
+                                </button>
+                                {pruneMessage && (
+                                    <span className="text-xs font-mono text-bbs-cyan">{pruneMessage}</span>
+                                )}
+                            </div>
                         </div>
                     </div>
                 </section>

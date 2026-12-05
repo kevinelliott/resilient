@@ -143,6 +143,9 @@ func New(apiHost string, port int, webDir string, host host.Host, startTime time
 	mux.HandleFunc("/api/import/url", s.handleImportURL)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/verify", s.handleVerifyFile)
+	mux.HandleFunc("/api/repair", s.handleRepairFile)
+	mux.HandleFunc("/api/search", s.handleSearch)
+	mux.HandleFunc("/api/cas/prune", s.handlePruneCAS)
 
 	// Serve static frontend assets
 	fs := http.FileServer(http.Dir(webDir))
@@ -996,12 +999,16 @@ func (s *Server) handleVerifyFile(w http.ResponseWriter, r *http.Request) {
 	corrupted := 0
 
 	for _, expectedHash := range hashes {
-		data, err := s.cas.ReadChunk(expectedHash)
-		if err != nil {
+		if !s.cas.HasChunk(expectedHash) {
 			missing++
 			continue
 		}
-		
+		data, err := s.cas.ReadChunk(expectedHash)
+		if err != nil {
+			corrupted++
+			continue
+		}
+
 		// Cryptographically verify payload
 		actualHash := sha256.Sum256(data)
 		actualHashStr := hex.EncodeToString(actualHash[:])
@@ -1025,6 +1032,152 @@ func (s *Server) handleVerifyFile(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) handleRepairFile(w http.ResponseWriter, r *http.Request) {
+	setCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.FileID == "" {
+		http.Error(w, "file_id is required", http.StatusBadRequest)
+		return
+	}
+
+	f, err := s.store.GetFileByID(req.FileID)
+	if err != nil {
+		http.Error(w, "File not found: "+err.Error(), http.StatusNotFound)
+		return
+	}
+
+	var hashes []string
+	if err := json.Unmarshal([]byte(f.ChunkHashes), &hashes); err != nil {
+		http.Error(w, "Invalid file chunk metadata", http.StatusInternalServerError)
+		return
+	}
+
+	purged := 0
+	for _, h := range hashes {
+		if s.cas.HasChunk(h) {
+			if _, err := s.cas.ReadChunk(h); err != nil {
+				if delErr := s.cas.DeleteChunk(h); delErr == nil {
+					purged++
+				}
+			}
+		}
+	}
+
+	// Trigger background swarm re-leech from connected peers if available
+	releechStarted := false
+	if s.fetcher != nil && s.host != nil {
+		peers := s.host.Network().Peers()
+		if len(peers) > 0 {
+			releechStarted = true
+			go func() {
+				if err := s.fetcher.FetchFileSwarm(context.Background(), peers, f, s.PublishEvent); err != nil {
+					log.Printf("Repair re-leech failed for %s: %v", f.ID, err)
+				}
+			}()
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":          "repair_initiated",
+		"purged_chunks":   purged,
+		"releech_started": releechStarted,
+	})
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	setCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(&store.SearchResults{
+			Catalogs: []*store.Catalog{},
+			Bundles:  []*store.Bundle{},
+			Files:    []*store.File{},
+		})
+		return
+	}
+
+	limit := 50
+	if lStr := r.URL.Query().Get("limit"); lStr != "" {
+		if parsed, err := strconv.Atoi(lStr); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	results, err := s.store.Search(q, limit)
+	if err != nil {
+		http.Error(w, "Search failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(results)
+}
+
+func (s *Server) handlePruneCAS(w http.ResponseWriter, r *http.Request) {
+	setCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		MaxBytes *int64 `json:"max_bytes,omitempty"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	var maxBytes int64
+	if req.MaxBytes != nil && *req.MaxBytes >= 0 {
+		maxBytes = *req.MaxBytes
+	} else {
+		conf, _ := s.store.GetConfig()
+		limitGB := int64(50)
+		if conf != nil && conf.CasLimitGB > 0 {
+			limitGB = int64(conf.CasLimitGB)
+		}
+		maxBytes = limitGB * 1024 * 1024 * 1024
+	}
+
+	removed, freed, err := s.cas.Prune(maxBytes)
+	if err != nil {
+		http.Error(w, "CAS prune failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":         "pruned",
+		"removed_chunks": removed,
+		"freed_bytes":    freed,
+		"limit_bytes":    maxBytes,
+	})
 }
 
 func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {

@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -96,6 +98,69 @@ func (s *Store) Stats() (chunkCount int, totalBytes int64, err error) {
 		return nil
 	})
 	return chunkCount, totalBytes, err
+}
+
+// DeleteChunk removes a single validated chunk from local CAS storage.
+func (s *Store) DeleteChunk(hashStr string) error {
+	p, err := s.ChunkPath(hashStr)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// Prune evicts the oldest-modified CAS chunks until total compressed size on disk
+// is at or below maxBytes. Returns the number of chunks removed and bytes reclaimed.
+func (s *Store) Prune(maxBytes int64) (removed int, freedBytes int64, err error) {
+	if maxBytes < 0 {
+		return 0, 0, fmt.Errorf("maxBytes must be non-negative")
+	}
+
+	type chunkEntry struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var entries []chunkEntry
+	var total int64
+
+	err = filepath.WalkDir(s.baseDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !isValidHash(d.Name()) {
+			return nil
+		}
+		info, statErr := d.Info()
+		if statErr != nil {
+			return nil
+		}
+		entries = append(entries, chunkEntry{path: path, size: info.Size(), modTime: info.ModTime()})
+		total += info.Size()
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if total <= maxBytes {
+		return 0, 0, nil
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].modTime.Before(entries[j].modTime)
+	})
+
+	for _, e := range entries {
+		if total <= maxBytes {
+			break
+		}
+		if rmErr := os.Remove(e.path); rmErr == nil {
+			total -= e.size
+			freedBytes += e.size
+			removed++
+		}
+	}
+	return removed, freedBytes, nil
 }
 
 // GetChunk mimics ReadChunk for external accessor interfaces

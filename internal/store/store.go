@@ -545,3 +545,79 @@ func (s *Store) CountStats() (catalogs int, files int, peers int, err error) {
 	}
 	return catalogs, files, peers, nil
 }
+
+// SearchResults holds matching catalogs, folders/bundles, and files for a vault query.
+type SearchResults struct {
+	Catalogs []*Catalog `json:"catalogs"`
+	Bundles  []*Bundle  `json:"bundles"`
+	Files    []*File    `json:"files"`
+}
+
+// Search performs a case-insensitive substring search across catalogs, bundles/folders, and files.
+func (s *Store) Search(query string, limit int) (*SearchResults, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	pattern := "%" + query + "%"
+	res := &SearchResults{
+		Catalogs: []*Catalog{},
+		Bundles:  []*Bundle{},
+		Files:    []*File{},
+	}
+
+	catRows, err := s.db.Query(
+		`SELECT id, name, description, root_hash, created_at FROM catalogs
+		 WHERE LOWER(name) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)
+		 ORDER BY created_at DESC LIMIT ?`,
+		pattern, pattern, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer catRows.Close()
+	for catRows.Next() {
+		var c Catalog
+		if err := catRows.Scan(&c.ID, &c.Name, &c.Description, &c.RootHash, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		res.Catalogs = append(res.Catalogs, &c)
+	}
+
+	bndRows, err := s.db.Query(
+		`SELECT id, catalog_id, COALESCE(parent_bundle_id, ''), COALESCE(type, 'bundle'), name, description, created_at FROM bundles
+		 WHERE LOWER(name) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)
+		 ORDER BY created_at DESC LIMIT ?`,
+		pattern, pattern, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer bndRows.Close()
+	for bndRows.Next() {
+		var b Bundle
+		if err := bndRows.Scan(&b.ID, &b.CatalogID, &b.ParentBundleID, &b.Type, &b.Name, &b.Description, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		res.Bundles = append(res.Bundles, &b)
+	}
+
+	fileRows, err := s.db.Query(
+		`SELECT id, catalog_id, COALESCE(bundle_id, ''), COALESCE(title, ''), path, size, chunk_hashes, COALESCE(source_url, '') FROM files
+		 WHERE LOWER(COALESCE(title, '')) LIKE LOWER(?) OR LOWER(path) LIKE LOWER(?)
+		 ORDER BY title ASC, path ASC LIMIT ?`,
+		pattern, pattern, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer fileRows.Close()
+	for fileRows.Next() {
+		var f File
+		if err := fileRows.Scan(&f.ID, &f.CatalogID, &f.BundleID, &f.Title, &f.Path, &f.Size, &f.ChunkHashes, &f.SourceURL); err != nil {
+			return nil, err
+		}
+		res.Files = append(res.Files, &f)
+	}
+
+	return res, nil
+}
