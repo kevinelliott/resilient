@@ -1,4 +1,4 @@
-import { Folder, FolderPlus, FileText, DownloadCloud, Database, ArchiveX, Plus, Link as LinkIcon, ChevronRight, X, Package, ShieldCheck, Share2, Globe, Activity, Search, Wrench, Upload, Trash2 } from 'lucide-react';
+import { Folder, FolderPlus, FileText, DownloadCloud, Database, ArchiveX, Plus, Link as LinkIcon, ChevronRight, X, Package, ShieldCheck, Share2, Globe, Activity, Search, Wrench, Upload, Trash2, Download } from 'lucide-react';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { CopyableID } from '../components/CopyableID';
 
@@ -818,6 +818,14 @@ export function VaultView() {
                                                     </button>
                                                 ) : (
                                                     <>
+                                                        <a
+                                                            href={`/api/download/${f.id}`}
+                                                            download
+                                                            className="bbs-button py-1 px-2 opacity-0 group-hover:opacity-100 transition-opacity hover:text-bbs-green hover:border-bbs-green inline-flex items-center"
+                                                            title="Download raw file from local CAS"
+                                                        >
+                                                            <Download size={14} />
+                                                        </a>
                                                         <button
                                                             onClick={(e) => handleExport(e, f.id, 'file')}
                                                             className="bbs-button py-1 px-2 opacity-0 group-hover:opacity-100 transition-opacity hover:text-bbs-cyan hover:border-bbs-cyan"

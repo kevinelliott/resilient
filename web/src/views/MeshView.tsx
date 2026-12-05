@@ -34,7 +34,7 @@ export function MeshView() {
     const [copiedId, setCopiedId] = useState<string | null>(null);
     const [hoverNode, setHoverNode] = useState<MeshNode | null>(null);
     const [selectedNode, setSelectedNode] = useState<string | null>(null);
-    const [info, setInfo] = useState<{ node_id: string, node_name?: string } | null>(null);
+    const [info, setInfo] = useState<{ node_id: string; node_name?: string; dial_addr?: string } | null>(null);
     const [config, setConfig] = useState<MeshConfig | null>(null);
 
     const fgRef = useRef<ForceGraphMethods<MeshNode, MeshLink> | undefined>(undefined);
@@ -278,10 +278,20 @@ export function MeshView() {
                     </h2>
                     <p className="text-bbs-muted text-sm mt-1">Peer Discovery & Routing Visualization</p>
                 </div>
-                <div className="text-xs flex space-x-4 items-center">
+                <div className="text-xs flex space-x-3 items-center">
+                    {info?.dial_addr && (
+                        <button
+                            onClick={() => handleCopy(info.dial_addr!)}
+                            className="flex items-center space-x-1 px-3 py-1 bg-black text-bbs-amber border border-bbs-amber/50 hover:bg-bbs-amber/10 hover:border-bbs-amber rounded-sm transition-colors cursor-pointer"
+                            title={info.dial_addr}
+                        >
+                            {copiedId === info.dial_addr ? <CheckCircle2 size={14} className="text-bbs-green" /> : <Copy size={14} />}
+                            <span>{copiedId === info.dial_addr ? 'Copied Dial Addr' : 'Copy My Multiaddr'}</span>
+                        </button>
+                    )}
                     <button
                         onClick={() => setShowAddPeer(true)}
-                        className="flex items-center space-x-1 px-3 py-1 bg-black text-bbs-cyan border border-bbs-cyan/50 hover:bg-bbs-cyan/10 hover:border-bbs-cyan rounded-sm transition-colors cursor-pointer mr-2"
+                        className="flex items-center space-x-1 px-3 py-1 bg-black text-bbs-cyan border border-bbs-cyan/50 hover:bg-bbs-cyan/10 hover:border-bbs-cyan rounded-sm transition-colors cursor-pointer"
                     >
                         <Plus size={14} /> <span>Manually Dial Peer</span>
                     </button>
@@ -307,6 +317,22 @@ export function MeshView() {
                         </div>
 
                         <form onSubmit={handleAddPeer} className="space-y-4">
+                            {info?.dial_addr && (
+                                <div className="bg-bbs-surface/60 border border-bbs-panel p-3 rounded-sm">
+                                    <div className="flex items-center justify-between mb-1">
+                                        <span className="text-[10px] font-bold uppercase tracking-wider text-bbs-muted">This Node&apos;s Shareable Multiaddr</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleCopy(info.dial_addr!)}
+                                            className="text-[10px] text-bbs-amber hover:text-white flex items-center space-x-1 cursor-pointer"
+                                        >
+                                            {copiedId === info.dial_addr ? <CheckCircle2 size={12} className="text-bbs-green" /> : <Copy size={12} />}
+                                            <span>{copiedId === info.dial_addr ? 'Copied' : 'Copy'}</span>
+                                        </button>
+                                    </div>
+                                    <div className="font-mono text-[11px] text-bbs-cyan break-all select-all">{info.dial_addr}</div>
+                                </div>
+                            )}
                             <div>
                                 <label className="block text-xs font-bold text-bbs-amber mb-2 uppercase tracking-wide">Peer Multiaddress</label>
                                 <input

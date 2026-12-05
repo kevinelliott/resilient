@@ -98,6 +98,9 @@ func TestHealthInfoCatalogsAndConfigAPI(t *testing.T) {
 	if info["status"] != "online" || info["node_id"] == "" {
 		t.Fatalf("unexpected /api/info payload: %+v", info)
 	}
+	if dial, ok := info["dial_addr"].(string); !ok || !strings.Contains(dial, "/p2p/") {
+		t.Fatalf("expected valid dial_addr in /api/info, got %+v", info["dial_addr"])
+	}
 
 	// 3. POST & GET /api/catalogs
 	catPayload := bytes.NewBufferString(`{"name":"Emergency Field Kit","description":"Core survival guides"}`)
@@ -513,6 +516,24 @@ func TestUploadAndDeleteEndpoints(t *testing.T) {
 	srv.srv.Handler.ServeHTTP(viewRec, httptest.NewRequest(http.MethodGet, "/api/archives/"+uploaded.ID+"/", nil))
 	if viewRec.Code != http.StatusOK || !bytes.Equal(viewRec.Body.Bytes(), fileData) {
 		t.Fatalf("GET /api/archives/%s/ mismatch: code=%d body=%q", uploaded.ID, viewRec.Code, viewRec.Body.String())
+	}
+
+	// 2b. Verify direct download via /api/download/<id> (full + HTTP Range 206)
+	dlRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(dlRec, httptest.NewRequest(http.MethodGet, "/api/download/"+uploaded.ID, nil))
+	if dlRec.Code != http.StatusOK || !bytes.Equal(dlRec.Body.Bytes(), fileData) {
+		t.Fatalf("GET /api/download/%s failed: code=%d body=%q", uploaded.ID, dlRec.Code, dlRec.Body.String())
+	}
+	if cd := dlRec.Header().Get("Content-Disposition"); !strings.Contains(cd, `filename="solar.txt"`) {
+		t.Fatalf("expected attachment Content-Disposition, got %q", cd)
+	}
+
+	rangeReq := httptest.NewRequest(http.MethodGet, "/api/download/"+uploaded.ID, nil)
+	rangeReq.Header.Set("Range", "bytes=0-9")
+	rangeRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rangeRec, rangeReq)
+	if rangeRec.Code != http.StatusPartialContent || !bytes.Equal(rangeRec.Body.Bytes(), fileData[:10]) {
+		t.Fatalf("Range GET /api/download failed: code=%d body=%q", rangeRec.Code, rangeRec.Body.String())
 	}
 
 	// 3. DELETE file, bundle, and catalog

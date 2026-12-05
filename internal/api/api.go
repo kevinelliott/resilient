@@ -136,6 +136,7 @@ func New(apiHost string, port int, webDir string, host host.Host, startTime time
 	mux.HandleFunc("/api/bundles/", s.handleBundleContents)
 	mux.HandleFunc("/api/files/", s.handleFileComments)
 	mux.HandleFunc("/api/archives/", s.handleArchiveView)
+	mux.HandleFunc("/api/download/", s.handleDownloadFile)
 	mux.HandleFunc("/api/chat", s.handleChat)
 	mux.HandleFunc("/api/dm", s.handleDM)
 	mux.HandleFunc("/api/fetch", s.handleFetchFile)
@@ -270,12 +271,34 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+
+	var multiaddrs []string
+	var dialAddr string
+	if s.host != nil {
+		p2pSuffix := "/p2p/" + s.nodeID
+		for _, addr := range s.host.Addrs() {
+			full := addr.String() + p2pSuffix
+			multiaddrs = append(multiaddrs, full)
+			// Prefer a non-loopback IPv4 TCP multiaddr for effortless LAN/field manual dialing
+			if strings.HasPrefix(full, "/ip4/") && !strings.HasPrefix(full, "/ip4/127.") && strings.Contains(full, "/tcp/") {
+				if dialAddr == "" {
+					dialAddr = full
+				}
+			}
+		}
+		if dialAddr == "" && len(multiaddrs) > 0 {
+			dialAddr = multiaddrs[0]
+		}
+	}
+
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":         "online",
 		"version":        "0.1.0",
 		"node_id":        s.nodeID,
 		"node_name":      nodeName,
 		"uptime_seconds": int(time.Since(s.startTime).Seconds()),
+		"multiaddrs":     multiaddrs,
+		"dial_addr":      dialAddr,
 	})
 }
 
@@ -922,6 +945,54 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(f)
+}
+
+// handleDownloadFile serves a raw assembled file from local CAS with Content-Disposition
+// attachment headers and HTTP Range support via http.ServeContent.
+func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
+	setCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	fileID := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/download/"), "/")
+	if fileID == "" {
+		http.Error(w, "Missing file ID", http.StatusBadRequest)
+		return
+	}
+
+	f, err := s.store.GetFileByID(fileID)
+	if err != nil {
+		http.Error(w, "File not found: "+err.Error(), http.StatusNotFound)
+		return
+	}
+
+	var hashes []string
+	if err := json.Unmarshal([]byte(f.ChunkHashes), &hashes); err != nil || len(hashes) == 0 {
+		http.Error(w, "File has no local chunks available to download", http.StatusNotFound)
+		return
+	}
+	for _, h := range hashes {
+		if !s.cas.HasChunk(h) {
+			http.Error(w, fmt.Sprintf("Missing local chunk %s; sync file from mesh first", h), http.StatusConflict)
+			return
+		}
+	}
+
+	filename := filepath.Base(f.Path)
+	if filename == "" || filename == "." || filename == "/" {
+		filename = f.ID + ".bin"
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+
+	vf := s.cas.NewVirtualFile(hashes, f.Size)
+	defer vf.Close()
+	http.ServeContent(w, r, filename, time.Time{}, vf)
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {

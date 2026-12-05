@@ -61,6 +61,8 @@ func main() {
 		handleImport(args[1:])
 	case "upload":
 		handleUpload(args[1:])
+	case "download":
+		handleDownload(args[1:])
 	case "bootstrap":
 		handleBootstrap()
 	case "config":
@@ -92,6 +94,7 @@ func printUsage() {
 	fmt.Println("  inspect <url>                    Inspect a remote RVX payload")
 	fmt.Println("  import [--strategy=hybrid] <url> Import an RVX payload via HTTP/Mesh/Hybrid")
 	fmt.Println("  upload --catalog <id> <file>     Upload a local file directly into CAS")
+	fmt.Println("  download [-o path] <file_id>     Download an assembled file from CAS to disk")
 	fmt.Println("  chat <msg>                       Transmit a message to the mesh")
 	fmt.Println("  tui                              Launch the interactive TUI mode")
 }
@@ -115,6 +118,9 @@ func handleStatus() {
 
 	fmt.Printf("Vault Daemon Status: %s\n", status["status"])
 	fmt.Printf("Node ID: %s\n", status["node_id"])
+	if dial, ok := status["dial_addr"].(string); ok && dial != "" {
+		fmt.Printf("Dial Addr: %s\n", dial)
+	}
 	fmt.Printf("Version: %s\n", status["version"])
 }
 
@@ -435,4 +441,54 @@ func handleUpload(args []string) {
 		return
 	}
 	fmt.Printf("Uploaded successfully:\n%s\n", string(body))
+}
+
+func handleDownload(args []string) {
+	dlCmd := flag.NewFlagSet("download", flag.ContinueOnError)
+	outPath := dlCmd.String("o", "", "Output file path (defaults to filename from server or <file_id>.bin)")
+	if err := dlCmd.Parse(args); err != nil || dlCmd.NArg() < 1 {
+		fmt.Println("Usage: vault download [-o output_path] <file_id>")
+		return
+	}
+
+	fileID := dlCmd.Arg(0)
+	resp, err := http.Get(apiUrl + "/api/download/" + url.PathEscape(fileID))
+	if err != nil {
+		fmt.Printf("Error contacting daemon: %v\n", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		fmt.Printf("Download failed (%s): %s\n", resp.Status, string(body))
+		return
+	}
+
+	dest := *outPath
+	if dest == "" {
+		dest = fileID + ".bin"
+		if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+			if idx := strings.Index(cd, "filename="); idx != -1 {
+				name := strings.Trim(cd[idx+len("filename="):], "\"' ")
+				if base := filepath.Base(name); base != "" && base != "." && base != "/" {
+					dest = base
+				}
+			}
+		}
+	}
+
+	out, err := os.Create(dest)
+	if err != nil {
+		fmt.Printf("Failed to create output file %s: %v\n", dest, err)
+		return
+	}
+	defer out.Close()
+
+	written, err := io.Copy(out, resp.Body)
+	if err != nil {
+		fmt.Printf("Failed writing output file: %v\n", err)
+		return
+	}
+	fmt.Printf("Downloaded %s (%s)\n", dest, formatBytes(float64(written)))
 }

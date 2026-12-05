@@ -81,8 +81,15 @@ func New(ctx context.Context, cfg *Config) (*Daemon, error) {
 		return nil, fmt.Errorf("failed to create connmgr: %w", err)
 	}
 
+	// Load or create persistent Ed25519 node identity key so Peer ID survives restarts
+	privKey, err := loadOrCreateIdentityKey(cfg.DBPath + ".key")
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize node identity: %w", err)
+	}
+
 	// Initialize libp2p host
 	h, err := libp2p.New(
+		libp2p.Identity(privKey),
 		libp2p.ListenAddrStrings(
 			fmt.Sprintf("/ip4/0.0.0.0/tcp/%d", cfg.P2PPort),
 			fmt.Sprintf("/ip4/0.0.0.0/udp/%d/quic-v1", cfg.P2PPort),
