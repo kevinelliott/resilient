@@ -621,3 +621,39 @@ func (s *Store) Search(query string, limit int) (*SearchResults, error) {
 
 	return res, nil
 }
+
+// DeleteFile removes a single file record from the vault index.
+func (s *Store) DeleteFile(id string) error {
+	_, err := s.db.Exec("DELETE FROM files WHERE id = ?", id)
+	return err
+}
+
+// DeleteBundle recursively deletes a folder/bundle along with its nested child bundles and files.
+func (s *Store) DeleteBundle(id string) error {
+	children, err := s.GetBundlesForBundle(id)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		if err := s.DeleteBundle(child.ID); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.Exec("DELETE FROM files WHERE bundle_id = ?", id); err != nil {
+		return err
+	}
+	_, err = s.db.Exec("DELETE FROM bundles WHERE id = ?", id)
+	return err
+}
+
+// DeleteCatalog deletes a catalog along with all its bundles and files.
+func (s *Store) DeleteCatalog(id string) error {
+	if _, err := s.db.Exec("DELETE FROM files WHERE catalog_id = ?", id); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec("DELETE FROM bundles WHERE catalog_id = ?", id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec("DELETE FROM catalogs WHERE id = ?", id)
+	return err
+}

@@ -141,6 +141,7 @@ func New(apiHost string, port int, webDir string, host host.Host, startTime time
 	mux.HandleFunc("/api/fetch", s.handleFetchFile)
 	mux.HandleFunc("/api/downloads", s.handleDownloads)
 	mux.HandleFunc("/api/import/url", s.handleImportURL)
+	mux.HandleFunc("/api/upload", s.handleUploadFile)
 	mux.HandleFunc("/api/config", s.handleConfig)
 	mux.HandleFunc("/api/verify", s.handleVerifyFile)
 	mux.HandleFunc("/api/repair", s.handleRepairFile)
@@ -247,7 +248,7 @@ func (s *Server) PublishEvent(eventType string, payload interface{}) {
 
 func setCORS(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 }
 
@@ -501,13 +502,29 @@ func (s *Server) handleCatalogContents(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+
+	catalogID := strings.TrimPrefix(r.URL.Path, "/api/catalogs/")
+	catalogID = strings.Trim(catalogID, "/")
+	if catalogID == "" {
+		http.Error(w, "Missing catalog ID", http.StatusBadRequest)
+		return
+	}
+
+	if r.Method == http.MethodDelete {
+		if err := s.store.DeleteCatalog(catalogID); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.PublishEvent("catalog_updated", map[string]string{"deleted_catalog_id": catalogID})
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "deleted", "id": catalogID})
+		return
+	}
+
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
-	path := r.URL.Path
-	catalogID := filepath.Base(path)
 
 	bundles, err := s.store.GetBundlesForCatalog(catalogID)
 	if err != nil {
@@ -581,13 +598,29 @@ func (s *Server) handleBundleContents(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+
+	bundleID := strings.TrimPrefix(r.URL.Path, "/api/bundles/")
+	bundleID = strings.Trim(bundleID, "/")
+	if bundleID == "" {
+		http.Error(w, "Missing bundle ID", http.StatusBadRequest)
+		return
+	}
+
+	if r.Method == http.MethodDelete {
+		if err := s.store.DeleteBundle(bundleID); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.PublishEvent("catalog_updated", map[string]string{"deleted_bundle_id": bundleID})
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "deleted", "id": bundleID})
+		return
+	}
+
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	
-	path := r.URL.Path
-	bundleID := filepath.Base(path)
 
 	bundles, err := s.store.GetBundlesForBundle(bundleID)
 	if err != nil {
@@ -752,17 +785,32 @@ func (s *Server) handleFileComments(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+
+	rest := strings.TrimPrefix(r.URL.Path, "/api/files/")
+	rest = strings.Trim(rest, "/")
+	if rest == "" {
+		http.Error(w, "Missing file ID", http.StatusBadRequest)
+		return
+	}
+
+	if r.Method == http.MethodDelete {
+		fileID := strings.Split(rest, "/")[0]
+		if err := s.store.DeleteFile(fileID); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.PublishEvent("catalog_updated", map[string]string{"deleted_file_id": fileID})
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "deleted", "id": fileID})
+		return
+	}
+
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	path := r.URL.Path
-	var fileID string
-	if _, err := fmt.Sscanf(path, "/api/files/%s/comments", &fileID); err != nil {
-		fileID = path[len("/api/files/"):]
-	}
-
+	fileID := strings.TrimSuffix(rest, "/comments")
 	messages, err := s.store.GetSocialMessagesByRef(fileID, 50)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -771,6 +819,109 @@ func (s *Server) handleFileComments(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(messages)
+}
+
+// handleUploadFile streams a multipart/form-data file upload directly into CAS chunks
+// without buffering the entire file in memory, enabling air-gapped local file ingestion.
+func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
+	setCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	mr, err := r.MultipartReader()
+	if err != nil {
+		http.Error(w, "Expected multipart/form-data upload: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	catalogID := r.URL.Query().Get("catalog_id")
+	bundleID := r.URL.Query().Get("bundle_id")
+	title := r.URL.Query().Get("title")
+
+	var (
+		fileName   string
+		hashes     []string
+		totalBytes int64
+		gotFile    bool
+	)
+
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			http.Error(w, "Upload read error: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		name := part.FormName()
+		switch name {
+		case "catalog_id":
+			val, _ := io.ReadAll(io.LimitReader(part, 1024))
+			catalogID = strings.TrimSpace(string(val))
+		case "bundle_id":
+			val, _ := io.ReadAll(io.LimitReader(part, 1024))
+			bundleID = strings.TrimSpace(string(val))
+		case "title":
+			val, _ := io.ReadAll(io.LimitReader(part, 4096))
+			title = strings.TrimSpace(string(val))
+		case "file":
+			fileName = filepath.Base(part.FileName())
+			if fileName == "" || fileName == "." || fileName == "/" {
+				fileName = "uploaded.bin"
+			}
+			hashes, totalBytes, err = s.cas.IngestStream(part)
+			if err != nil {
+				part.Close()
+				http.Error(w, "CAS ingestion failed: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			gotFile = true
+		}
+		part.Close()
+	}
+
+	if !gotFile {
+		http.Error(w, "Missing multipart 'file' field", http.StatusBadRequest)
+		return
+	}
+	if catalogID == "" {
+		http.Error(w, "catalog_id is required", http.StatusBadRequest)
+		return
+	}
+	if title == "" {
+		title = fileName
+	}
+	if hashes == nil {
+		hashes = []string{}
+	}
+	hashBytes, _ := json.Marshal(hashes)
+
+	f := &store.File{
+		ID:          uuid.New().String(),
+		CatalogID:   catalogID,
+		BundleID:    bundleID,
+		Title:       title,
+		Path:        fileName,
+		Size:        totalBytes,
+		ChunkHashes: string(hashBytes),
+	}
+	if err := s.store.InsertFile(f); err != nil {
+		http.Error(w, "Failed to save file metadata: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	s.PublishEvent("catalog_updated", map[string]string{"catalog_id": catalogID, "file_id": f.ID})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(f)
 }
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {

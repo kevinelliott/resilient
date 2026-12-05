@@ -250,6 +250,30 @@ func (d *Daemon) Start() error {
 		log.Println("Stealth Mode: Catalog periodic public announcements disabled.")
 	}
 
+	// Periodically enforce configured CAS storage quota in the background
+	go func() {
+		ticker := time.NewTicker(10 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-d.ctx.Done():
+				return
+			case <-ticker.C:
+				c, err := d.store.GetConfig()
+				if err != nil || c == nil || c.CasLimitGB <= 0 {
+					continue
+				}
+				limitBytes := int64(c.CasLimitGB) * 1024 * 1024 * 1024
+				removed, freed, err := d.cas.Prune(limitBytes)
+				if err != nil {
+					log.Printf("Background CAS quota prune failed: %v", err)
+				} else if removed > 0 {
+					log.Printf("Background CAS quota prune reclaimed %d bytes (%d chunks)", freed, removed)
+				}
+			}
+		}
+	}()
+
 	return nil
 }
 

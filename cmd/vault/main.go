@@ -3,13 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
-	"flag"
 
 	"resilient/internal/config"
 )
@@ -57,6 +59,8 @@ func main() {
 		handleInspect(args[1:])
 	case "import":
 		handleImport(args[1:])
+	case "upload":
+		handleUpload(args[1:])
 	case "bootstrap":
 		handleBootstrap()
 	case "config":
@@ -87,6 +91,7 @@ func printUsage() {
 	fmt.Println("  bootstrap                        Trigger a fresh DHT network bootstrap")
 	fmt.Println("  inspect <url>                    Inspect a remote RVX payload")
 	fmt.Println("  import [--strategy=hybrid] <url> Import an RVX payload via HTTP/Mesh/Hybrid")
+	fmt.Println("  upload --catalog <id> <file>     Upload a local file directly into CAS")
 	fmt.Println("  chat <msg>                       Transmit a message to the mesh")
 	fmt.Println("  tui                              Launch the interactive TUI mode")
 }
@@ -366,4 +371,68 @@ func handleImport(args []string) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	fmt.Printf("%s\n", string(body))
+}
+
+func handleUpload(args []string) {
+	upCmd := flag.NewFlagSet("upload", flag.ContinueOnError)
+	catalogID := upCmd.String("catalog", "", "Target catalog ID (required)")
+	bundleID := upCmd.String("bundle", "", "Optional target folder/bundle ID")
+	title := upCmd.String("title", "", "Optional human-readable title")
+	if err := upCmd.Parse(args); err != nil || upCmd.NArg() < 1 || *catalogID == "" {
+		fmt.Println("Usage: vault upload --catalog <catalog_id> [--bundle <bundle_id>] [--title \"Title\"] <file_path>")
+		return
+	}
+
+	filePath := upCmd.Arg(0)
+	f, err := os.Open(filePath)
+	if err != nil {
+		fmt.Printf("Failed to open file %s: %v\n", filePath, err)
+		return
+	}
+	defer f.Close()
+
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+
+	go func() {
+		defer pw.Close()
+		defer mw.Close()
+		_ = mw.WriteField("catalog_id", *catalogID)
+		if *bundleID != "" {
+			_ = mw.WriteField("bundle_id", *bundleID)
+		}
+		if *title != "" {
+			_ = mw.WriteField("title", *title)
+		}
+		part, err := mw.CreateFormFile("file", filepath.Base(filePath))
+		if err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		if _, err := io.Copy(part, f); err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+	}()
+
+	req, err := http.NewRequest(http.MethodPost, apiUrl+"/api/upload", pr)
+	if err != nil {
+		fmt.Printf("Failed to construct upload request: %v\n", err)
+		return
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fmt.Printf("Error contacting daemon: %v\n", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		fmt.Printf("Upload failed (%s): %s\n", resp.Status, string(body))
+		return
+	}
+	fmt.Printf("Uploaded successfully:\n%s\n", string(body))
 }

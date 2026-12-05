@@ -1,5 +1,5 @@
-import { Folder, FolderPlus, FileText, DownloadCloud, Database, ArchiveX, Plus, Link as LinkIcon, ChevronRight, X, Package, ShieldCheck, Share2, Globe, Activity, Search, Wrench } from 'lucide-react';
-import { useState, useEffect, useCallback } from 'react';
+import { Folder, FolderPlus, FileText, DownloadCloud, Database, ArchiveX, Plus, Link as LinkIcon, ChevronRight, X, Package, ShieldCheck, Share2, Globe, Activity, Search, Wrench, Upload, Trash2 } from 'lucide-react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { CopyableID } from '../components/CopyableID';
 
 type Catalog = { id: string; name: string; description: string; root_hash: string; created_at: number; status?: string; peers?: number };
@@ -67,6 +67,8 @@ export function VaultView() {
     const [searchResults, setSearchResults] = useState<{ catalogs: Catalog[]; bundles: Bundle[]; files: FileItem[] } | null>(null);
     const [isSearching, setIsSearching] = useState(false);
     const [isRepairing, setIsRepairing] = useState<Record<string, boolean>>({});
+    const [isUploading, setIsUploading] = useState(false);
+    const fileInputRef = useRef<HTMLInputElement>(null);
 
     const fetchCatalogs = useCallback(() => {
         setIsSyncing(true);
@@ -422,6 +424,48 @@ export function VaultView() {
             });
     };
 
+    const handleLocalUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const selectedFile = e.target.files?.[0];
+        if (!selectedFile || !activeCatalog) return;
+
+        setIsUploading(true);
+        try {
+            const formData = new FormData();
+            formData.append('catalog_id', activeCatalog.id);
+            if (activeBundleChain.length > 0) {
+                formData.append('bundle_id', activeBundleChain[activeBundleChain.length - 1].id);
+            }
+            formData.append('title', selectedFile.name);
+            formData.append('file', selectedFile);
+
+            const res = await fetch('/api/upload', {
+                method: 'POST',
+                body: formData
+            });
+            if (!res.ok) {
+                const msg = await res.text();
+                throw new Error(msg || `HTTP ${res.status}`);
+            }
+            setRefreshTrigger(p => p + 1);
+        } catch (err) {
+            alert('Local upload failed: ' + (err instanceof Error ? err.message : String(err)));
+        } finally {
+            setIsUploading(false);
+            if (fileInputRef.current) fileInputRef.current.value = '';
+        }
+    };
+
+    const handleDeleteFile = async (fileId: string, label: string) => {
+        if (!confirm(`Delete "${label}" from the vault index?`)) return;
+        try {
+            const res = await fetch(`/api/files/${fileId}`, { method: 'DELETE' });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            setRefreshTrigger(p => p + 1);
+        } catch (err) {
+            alert('Delete failed: ' + (err instanceof Error ? err.message : String(err)));
+        }
+    };
+
     const handleFetchBundle = (bundleId: string) => {
         // Fetch all files for this bundle and initiate download requests for each piece
         fetch(`/api/bundles/${bundleId}`)
@@ -632,6 +676,21 @@ export function VaultView() {
                                         <Share2 size={12} />
                                         <span>Export .rvx</span>
                                     </button>
+                                    <input
+                                        ref={fileInputRef}
+                                        type="file"
+                                        onChange={handleLocalUpload}
+                                        className="hidden"
+                                    />
+                                    <button
+                                        onClick={() => fileInputRef.current?.click()}
+                                        disabled={isUploading}
+                                        className="bbs-button-amber text-xs py-1 px-2 flex items-center space-x-1 disabled:opacity-50"
+                                        title="Upload a local file directly into CAS (works offline)"
+                                    >
+                                        <Upload size={12} />
+                                        <span>{isUploading ? 'Uploading...' : 'Upload'}</span>
+                                    </button>
                                     <button onClick={() => setShowImportModal(true)} className="bbs-button-cyan text-xs py-1 px-2 flex items-center space-x-1">
                                         <LinkIcon size={12} />
                                         <span>Import URL</span>
@@ -790,6 +849,13 @@ export function VaultView() {
                                                             className="bbs-button-cyan py-1 px-2 opacity-0 group-hover:opacity-100 transition-opacity"
                                                         >
                                                             <DownloadCloud size={14} />
+                                                        </button>
+                                                        <button
+                                                            onClick={() => handleDeleteFile(f.id, f.title || f.path)}
+                                                            className="bbs-button py-1 px-2 opacity-0 group-hover:opacity-100 transition-opacity hover:text-bbs-red hover:border-bbs-red"
+                                                            title="Remove file from vault"
+                                                        >
+                                                            <Trash2 size={14} />
                                                         </button>
                                                     </>
                                                 )}

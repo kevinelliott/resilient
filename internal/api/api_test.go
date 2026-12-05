@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -459,6 +460,81 @@ func TestSearchRepairAndPruneEndpoints(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &pruneRes)
 	if pruneRes["removed_chunks"] != float64(1) || cs.HasChunk(hGood) {
 		t.Fatalf("expected remaining chunk pruned, got %+v", pruneRes)
+	}
+}
+
+func TestUploadAndDeleteEndpoints(t *testing.T) {
+	srv, st, cs := newTestServer(t)
+
+	_ = st.InsertCatalog(&store.Catalog{ID: "cat-up", Name: "Airgap Drops", CreatedAt: 1700000400})
+	_ = st.InsertBundle(&store.Bundle{ID: "bnd-up", CatalogID: "cat-up", Type: "folder", Name: "Field Notes", CreatedAt: 1700000401})
+
+	// 1. Streaming multipart upload into CAS
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("catalog_id", "cat-up")
+	_ = mw.WriteField("bundle_id", "bnd-up")
+	_ = mw.WriteField("title", "Solar Inverter Wiring")
+	part, err := mw.CreateFormFile("file", "solar.txt")
+	if err != nil {
+		t.Fatalf("CreateFormFile failed: %v", err)
+	}
+	fileData := []byte("24V LiFePO4 busbar wiring diagram and fuse ratings")
+	_, _ = part.Write(fileData)
+	mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/upload", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/upload failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var uploaded store.File
+	if err := json.Unmarshal(rec.Body.Bytes(), &uploaded); err != nil {
+		t.Fatalf("decode upload response failed: %v", err)
+	}
+	if uploaded.Title != "Solar Inverter Wiring" || uploaded.Path != "solar.txt" || uploaded.Size != int64(len(fileData)) {
+		t.Fatalf("unexpected uploaded file metadata: %+v", uploaded)
+	}
+
+	var hashes []string
+	if err := json.Unmarshal([]byte(uploaded.ChunkHashes), &hashes); err != nil || len(hashes) != 1 {
+		t.Fatalf("expected 1 CAS chunk hash, got %q", uploaded.ChunkHashes)
+	}
+	stored, err := cs.ReadChunk(hashes[0])
+	if err != nil || !bytes.Equal(stored, fileData) {
+		t.Fatalf("stored CAS chunk mismatch: err=%v", err)
+	}
+
+	// 2. Verify uploaded file is immediately viewable via /api/archives/<id>/
+	viewRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(viewRec, httptest.NewRequest(http.MethodGet, "/api/archives/"+uploaded.ID+"/", nil))
+	if viewRec.Code != http.StatusOK || !bytes.Equal(viewRec.Body.Bytes(), fileData) {
+		t.Fatalf("GET /api/archives/%s/ mismatch: code=%d body=%q", uploaded.ID, viewRec.Code, viewRec.Body.String())
+	}
+
+	// 3. DELETE file, bundle, and catalog
+	delFileRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(delFileRec, httptest.NewRequest(http.MethodDelete, "/api/files/"+uploaded.ID, nil))
+	if delFileRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/files failed: code=%d body=%s", delFileRec.Code, delFileRec.Body.String())
+	}
+	if _, err := st.GetFileByID(uploaded.ID); err == nil {
+		t.Fatal("expected file to be deleted")
+	}
+
+	delBndRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(delBndRec, httptest.NewRequest(http.MethodDelete, "/api/bundles/bnd-up", nil))
+	if delBndRec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/bundles failed: code=%d body=%s", delBndRec.Code, delBndRec.Body.String())
+	}
+
+	delCatRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(delCatRec, httptest.NewRequest(http.MethodDelete, "/api/catalogs/cat-up", nil))
+	if delCatRec.Code != http.StatusOK || st.HasCatalog("cat-up") {
+		t.Fatalf("DELETE /api/catalogs failed: code=%d hasCat=%v", delCatRec.Code, st.HasCatalog("cat-up"))
 	}
 }
 
