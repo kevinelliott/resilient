@@ -444,6 +444,11 @@ func (s *Store) UpdatePeerName(id, name string) error {
 	return err
 }
 
+func (s *Store) UpdatePeerTrust(id string, trustLevel int) error {
+	_, err := s.db.Exec("UPDATE peers SET trust_level = ? WHERE id = ?", trustLevel, id)
+	return err
+}
+
 func (s *Store) GetPeers() ([]*Peer, error) {
 	rows, err := s.db.Query("SELECT id, multiaddr, last_seen, trust_level, COALESCE(name, '') FROM peers ORDER BY last_seen DESC")
 	if err != nil {

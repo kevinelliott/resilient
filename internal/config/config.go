@@ -13,13 +13,14 @@ type Config struct {
 }
 
 type DaemonConfig struct {
-	DBPath  string `yaml:"db_path"`
-	CASDir  string `yaml:"cas_dir"`
-	WebDir  string `yaml:"web_dir"`
-	APIHost string `yaml:"api_host"`
-	APIPort int    `yaml:"api_port"`
-	P2PPort int    `yaml:"p2p_port"`
-	Profile string `yaml:"profile"`
+	DBPath         string   `yaml:"db_path"`
+	CASDir         string   `yaml:"cas_dir"`
+	WebDir         string   `yaml:"web_dir"`
+	APIHost        string   `yaml:"api_host"`
+	APIPort        int      `yaml:"api_port"`
+	P2PPort        int      `yaml:"p2p_port"`
+	Profile        string   `yaml:"profile"`
+	BootstrapPeers []string `yaml:"bootstrap_peers"`
 }
 
 type ClientConfig struct {
@@ -54,6 +55,10 @@ daemon:
 
   # Network profile strategy: 'standard', 'hub', or 'stealth'.
   # profile: "standard"
+
+  # Optional static seed/hub multiaddresses to auto-dial on startup and reconnect.
+  # bootstrap_peers:
+  #   - "/ip4/192.168.1.50/tcp/4001/p2p/12D3KooW..."
 
 client:
   # The endpoint URL that the CLI and TUI use to interact with the local daemon.

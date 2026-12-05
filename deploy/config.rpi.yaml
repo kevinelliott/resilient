@@ -28,6 +28,11 @@ daemon:
   #   "stealth"  - Passive mode; disables mDNS, BLE beacon, and identity broadcasts
   profile: "hub"
 
+  # Static peer multiaddresses (other Raspberry Pi hubs or LAN/VPN nodes) to auto-dial on boot.
+  # Uncomment and add your field hub addresses:
+  # bootstrap_peers:
+  #   - "/ip4/192.168.1.50/tcp/4001/p2p/12D3KooW..."
+
 client:
   # Local daemon endpoint used by the `vault` CLI and `vault tui`.
   api_url: "http://127.0.0.1:8080"

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -58,6 +59,22 @@ type ActiveDownload struct {
 	Peers            []string `json:"peers"`
 }
 
+type NodeTelemetry struct {
+	NodeID       string
+	NodeName     string
+	DialAddr     string
+	CASChunks    int
+	CASBytes     int64
+	CASLimitGB   int
+	CatalogCount int
+	FileCount    int
+	ActivePeers  int
+	PeerCount    int
+	UptimeSecs   int
+}
+
+type statusBannerMsg string
+
 type model struct {
 	width  int
 	height int
@@ -74,11 +91,13 @@ type model struct {
 	activeCat   *Catalog
 	meshPeers   []Peer
 	downloads   map[string]ActiveDownload
+	telemetry   NodeTelemetry
+	statusMsg   string
 	sse         sseSub
 
 	// UI State
 	cursor   int // index of the active list item
-	tabIndex int // 0: Chat, 1: Mesh, 2: Swarm
+	tabIndex int // 0: Chat, 1: Mesh, 2: Swarm, 3: Node Info
 }
 
 type sseMsg struct {
@@ -261,9 +280,9 @@ func fetchContentCmd(catalogID string, bundleID string) tea.Cmd {
 	}
 }
 
-func importURLCmd(url string) tea.Cmd {
+func importURLCmd(urlStr string) tea.Cmd {
 	return func() tea.Msg {
-		payload := map[string]string{"url": url}
+		payload := map[string]string{"url": urlStr}
 		body, _ := json.Marshal(payload)
 		resp, err := http.Post(apiUrl+"/api/import/url", "application/json", bytes.NewBuffer(body))
 		if err != nil {
@@ -274,6 +293,75 @@ func importURLCmd(url string) tea.Cmd {
 	}
 }
 
+func fetchTelemetryCmd() tea.Msg {
+	var t NodeTelemetry
+	if resp, err := http.Get(apiUrl + "/api/info"); err == nil {
+		var info map[string]interface{}
+		if json.NewDecoder(resp.Body).Decode(&info) == nil {
+			if v, ok := info["node_id"].(string); ok {
+				t.NodeID = v
+			}
+			if v, ok := info["node_name"].(string); ok {
+				t.NodeName = v
+			}
+			if v, ok := info["dial_addr"].(string); ok {
+				t.DialAddr = v
+			}
+		}
+		resp.Body.Close()
+	}
+	if resp, err := http.Get(apiUrl + "/api/stats"); err == nil {
+		var st map[string]float64
+		if json.NewDecoder(resp.Body).Decode(&st) == nil {
+			t.CASChunks = int(st["cas_chunks"])
+			t.CASBytes = int64(st["cas_bytes"])
+			t.CASLimitGB = int(st["cas_limit_gb"])
+			t.CatalogCount = int(st["catalog_count"])
+			t.FileCount = int(st["file_count"])
+			t.ActivePeers = int(st["active_peers"])
+			t.PeerCount = int(st["peer_count"])
+			t.UptimeSecs = int(st["uptime_seconds"])
+		}
+		resp.Body.Close()
+	}
+	return t
+}
+
+func dialPeerCmd(multiaddrStr string) tea.Cmd {
+	return func() tea.Msg {
+		body, _ := json.Marshal(map[string]string{"multiaddr": strings.TrimSpace(multiaddrStr)})
+		resp, err := http.Post(apiUrl+"/api/peers/connect", "application/json", bytes.NewBuffer(body))
+		if err != nil {
+			return statusBannerMsg("Dial failed: " + err.Error())
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			return statusBannerMsg("Dial failed: " + strings.TrimSpace(string(b)))
+		}
+		return statusBannerMsg("Connected to peer: " + strings.TrimSpace(multiaddrStr))
+	}
+}
+
+func searchVaultCmd(query string) tea.Cmd {
+	return func() tea.Msg {
+		resp, err := http.Get(apiUrl + "/api/search?q=" + url.QueryEscape(strings.TrimSpace(query)))
+		if err != nil {
+			return statusBannerMsg("Search error: " + err.Error())
+		}
+		defer resp.Body.Close()
+		var res struct {
+			Catalogs []Catalog  `json:"catalogs"`
+			Bundles  []Bundle   `json:"bundles"`
+			Files    []FileItem `json:"files"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+			return statusBannerMsg("Search decode error: " + err.Error())
+		}
+		return statusBannerMsg(fmt.Sprintf("Search %q: %d catalogs, %d folders, %d files", strings.TrimSpace(query), len(res.Catalogs), len(res.Bundles), len(res.Files)))
+	}
+}
+
 // -- TEA Methods --
 
 func (m model) Init() tea.Cmd {
@@ -281,6 +369,7 @@ func (m model) Init() tea.Cmd {
 		textinput.Blink,
 		func() tea.Msg { return fetchMessagesCmd() },
 		func() tea.Msg { return fetchCatalogsCmd() },
+		fetchTelemetryCmd,
 		startSSE,
 	)
 }
@@ -301,21 +390,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.tabIndex > 0 {
 				m.tabIndex--
 			} else {
-				m.tabIndex = 2
+				m.tabIndex = 3
+			}
+			if m.tabIndex == 3 {
+				cmds = append(cmds, fetchTelemetryCmd)
 			}
 		case "right", "tab":
-			if m.tabIndex < 2 {
+			if m.tabIndex < 3 {
 				m.tabIndex++
 			} else {
 				m.tabIndex = 0
+			}
+			if m.tabIndex == 3 {
+				cmds = append(cmds, fetchTelemetryCmd)
 			}
 		case "down":
 			max := len(m.catalogs) - 1
 			if m.activeCat != nil {
 				max = len(m.bundles) + len(m.files)
-				if m.activeCat != nil {
-					max++ // For the ".." back button
-				}
 			}
 			if m.cursor < max {
 				m.cursor++
@@ -326,9 +418,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.input.Value() != "" {
 				msgText := m.input.Value()
 				m.input.SetValue("")
-				
-				if len(msgText) > 8 && msgText[:8] == "/import " {
-					cmds = append(cmds, importURLCmd(msgText[8:]))
+
+				if strings.HasPrefix(msgText, "/import ") {
+					cmds = append(cmds, importURLCmd(strings.TrimPrefix(msgText, "/import ")))
+				} else if strings.HasPrefix(msgText, "/dial ") {
+					cmds = append(cmds, dialPeerCmd(strings.TrimPrefix(msgText, "/dial ")))
+				} else if strings.HasPrefix(msgText, "/search ") {
+					cmds = append(cmds, searchVaultCmd(strings.TrimPrefix(msgText, "/search ")))
 				} else {
 					cmds = append(cmds, func() tea.Msg {
 						payload := map[string]string{"content": msgText, "ref_target_id": ""}
@@ -393,6 +489,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.messages = msg
 	case catalogsMsg:
 		m.catalogs = msg
+	case NodeTelemetry:
+		m.telemetry = msg
+	case statusBannerMsg:
+		m.statusMsg = string(msg)
 	case sseSub:
 		m.sse = msg
 		cmds = append(cmds, nextSSE(m.sse))
@@ -533,7 +633,7 @@ func (m model) View() string {
 	// --- Right Pane: Dynamic Content ---
 	var rightPaneContent string
 
-	tabs := []string{"[0] GLOBAL COMMS", "[1] MESH TOPOLOGY", "[2] SWARM CAS"}
+	tabs := []string{"[0] COMMS", "[1] MESH", "[2] SWARM", "[3] NODE"}
 	var renderedTabs []string
 	for i, t := range tabs {
 		if m.tabIndex == i {
@@ -623,6 +723,24 @@ func (m model) View() string {
 			swarmContent += systemStyle.Render("No active CAS chunk ingestions.")
 		}
 		rightPaneContent = swarmContent
+	case 3:
+		t := m.telemetry
+		nodeContent := navBar
+		name := t.NodeName
+		if name == "" {
+			name = "(unnamed)"
+		}
+		nodeContent += fmt.Sprintf("%s %s\n", msgAuthorStyle.Render("Node Name:"), itemStyle.Render(name))
+		nodeContent += fmt.Sprintf("%s %s\n", msgAuthorStyle.Render("Peer ID:  "), itemStyle.Render(t.NodeID))
+		if t.DialAddr != "" {
+			nodeContent += fmt.Sprintf("%s %s\n", msgAuthorStyle.Render("Dial Addr:"), itemStyle.Render(t.DialAddr))
+		}
+		nodeContent += "\n"
+		nodeContent += fmt.Sprintf("%s %s / %d GB (%d chunks)\n", msgAuthorStyle.Render("CAS Usage:"), successStyle.Render(formatBytes(float64(t.CASBytes))), t.CASLimitGB, t.CASChunks)
+		nodeContent += fmt.Sprintf("%s %d catalogs, %d files\n", msgAuthorStyle.Render("Vault DB: "), t.CatalogCount, t.FileCount)
+		nodeContent += fmt.Sprintf("%s %d active / %d known\n", msgAuthorStyle.Render("Mesh Net: "), t.ActivePeers, t.PeerCount)
+		nodeContent += fmt.Sprintf("%s %ds\n", msgAuthorStyle.Render("Uptime:   "), t.UptimeSecs)
+		rightPaneContent = nodeContent
 	}
 	
 	rightPane := rightPaneStyle.Width(paneWidth).Height(paneHeight).Render(rightPaneContent)
@@ -631,7 +749,11 @@ func (m model) View() string {
 	layout := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
 
 	// Bottom Output
-	footer := "\n" + m.input.View() + "\n\n" + systemStyle.Render("Type to chat. Tab to Switch View. Up/Down to Navigate. Enter to Open. Ctrl+C to Quit.")
+	banner := ""
+	if m.statusMsg != "" {
+		banner = "\n" + successStyle.Render(">> "+m.statusMsg)
+	}
+	footer := banner + "\n" + m.input.View() + "\n\n" + systemStyle.Render("Chat or /dial <addr> /search <q> /import <url> · Tab: Switch · Up/Down/Enter: Browse · Ctrl+C: Quit")
 
 	return lipgloss.NewStyle().Padding(1, 2).Render(layout + footer)
 }

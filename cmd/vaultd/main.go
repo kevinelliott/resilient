@@ -105,13 +105,14 @@ func main() {
 
 	// Initialize the daemon
 	d, err := daemon.New(ctx, &daemon.Config{
-		DBPath:  cfg.Daemon.DBPath,
-		CASDir:  cfg.Daemon.CASDir,
-		WebDir:  cfg.Daemon.WebDir,
-		APIHost: cfg.Daemon.APIHost,
-		APIPort: cfg.Daemon.APIPort,
-		P2PPort: cfg.Daemon.P2PPort,
-		Profile: cfg.Daemon.Profile,
+		DBPath:         cfg.Daemon.DBPath,
+		CASDir:         cfg.Daemon.CASDir,
+		WebDir:         cfg.Daemon.WebDir,
+		APIHost:        cfg.Daemon.APIHost,
+		APIPort:        cfg.Daemon.APIPort,
+		P2PPort:        cfg.Daemon.P2PPort,
+		Profile:        cfg.Daemon.Profile,
+		BootstrapPeers: cfg.Daemon.BootstrapPeers,
 	})
 	if err != nil {
 		log.Fatalf("Failed to initialize daemon: %v", err)

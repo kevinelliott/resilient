@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/discovery/mdns"
 	"github.com/libp2p/go-libp2p/p2p/discovery/routing"
 	"github.com/libp2p/go-libp2p/p2p/discovery/util"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
+	"github.com/multiformats/go-multiaddr"
 
 	"resilient/internal/store"
 )
@@ -137,4 +139,69 @@ func extractPeerName(ctx context.Context, h host.Host, pid peer.ID, s *store.Sto
 	if name != "" {
 		s.UpdatePeerName(pid.String(), name)
 	}
+}
+
+// dialBootstrapAndSavedPeers connects to configured static bootstrap_peers and
+// any non-blocked previously known peers from SQLite that are not currently connected.
+func dialBootstrapAndSavedPeers(ctx context.Context, h host.Host, s *store.Store, bootstrapPeers []string, publish func(string, interface{})) int {
+	dialTarget := func(addrStr string, trustLevel int) bool {
+		maddr, err := multiaddr.NewMultiaddr(strings.TrimSpace(addrStr))
+		if err != nil {
+			log.Printf("Skipping invalid bootstrap/saved multiaddr %q: %v", addrStr, err)
+			return false
+		}
+		info, err := peer.AddrInfoFromP2pAddr(maddr)
+		if err != nil || info.ID == h.ID() {
+			return false
+		}
+		if h.Network().Connectedness(info.ID) == network.Connected {
+			return false
+		}
+
+		dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		if err := h.Connect(dialCtx, *info); err != nil {
+			return false
+		}
+
+		log.Printf("Auto-connected to peer %s (%s)", info.ID.String(), addrStr)
+		go extractPeerName(ctx, h, info.ID, s)
+
+		peerObj := &store.Peer{
+			ID:         info.ID.String(),
+			Multiaddr:  addrStr,
+			LastSeen:   time.Now().Unix(),
+			TrustLevel: trustLevel,
+		}
+		_ = s.InsertPeer(peerObj)
+		if publish != nil {
+			publish("peer_connected", peerObj)
+		}
+		return true
+	}
+
+	connected := 0
+	for _, raw := range bootstrapPeers {
+		if dialTarget(raw, 1) {
+			connected++
+		}
+	}
+
+	savedPeers, err := s.GetPeers()
+	if err != nil {
+		return connected
+	}
+	for _, p := range savedPeers {
+		if p.TrustLevel < 0 || p.Multiaddr == "" || p.ID == "" {
+			continue
+		}
+		fullAddr := p.Multiaddr
+		if !strings.Contains(fullAddr, "/p2p/") {
+			fullAddr = fullAddr + "/p2p/" + p.ID
+		}
+		if dialTarget(fullAddr, p.TrustLevel) {
+			connected++
+		}
+	}
+	return connected
 }

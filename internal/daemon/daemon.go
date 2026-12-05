@@ -23,13 +23,14 @@ import (
 const identityProtocol = "/resilient/identity/1.0.0"
 
 type Config struct {
-	DBPath  string
-	CASDir  string
-	WebDir  string
-	APIHost string
-	APIPort int
-	P2PPort int
-	Profile string // "hub", "stealth", "standard"
+	DBPath         string
+	CASDir         string
+	WebDir         string
+	APIHost        string
+	APIPort        int
+	P2PPort        int
+	Profile        string // "hub", "stealth", "standard"
+	BootstrapPeers []string
 }
 
 type Daemon struct {
@@ -207,6 +208,21 @@ func (d *Daemon) Start() error {
 	} else {
 		log.Println("Stealth Mode: mDNS active discovery disabled.")
 	}
+
+	// Auto-dial configured static bootstrap_peers and previously known peers on startup + periodic reconnect
+	go func() {
+		dialBootstrapAndSavedPeers(d.ctx, d.host, d.store, d.cfg.BootstrapPeers, d.api.PublishEvent)
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-d.ctx.Done():
+				return
+			case <-ticker.C:
+				dialBootstrapAndSavedPeers(d.ctx, d.host, d.store, d.cfg.BootstrapPeers, d.api.PublishEvent)
+			}
+		}
+	}()
 
 	// Setup Experimental Radio Bridge
 	loraPort := "/dev/ttyUSB0"

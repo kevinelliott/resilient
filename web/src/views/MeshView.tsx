@@ -88,6 +88,17 @@ export function MeshView() {
         setTimeout(() => setCopiedId(null), 2000);
     };
 
+    const handleCycleTrust = (e: React.MouseEvent, peer: Peer) => {
+        e.stopPropagation();
+        // Cycle: Trusted (1) -> Blocked (-1) -> Standard (0) -> Trusted (1)
+        const nextLevel = peer.trust === 'Trusted' ? -1 : peer.trust === 'Blocked' ? 0 : 1;
+        fetch('/api/peers/trust', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ peer_id: peer.id, trust_level: nextLevel }),
+        }).catch(err => console.error('Failed to update peer trust', err));
+    };
+
     useEffect(() => {
         const fetchPeers = () => {
             fetch('/api/peers')
@@ -501,9 +512,15 @@ export function MeshView() {
                                     {p.route.includes('WiFi') ? <Wifi size={10} /> : <Radio size={10} />}
                                     <span>{p.route}</span>
                                 </div>
-                                <div className="flex justify-end items-center space-x-1 text-xs text-bbs-cyan">
-                                    <Lock size={10} />
-                                    <span className="uppercase">{p.trust}</span>
+                                <div className="flex justify-end items-center space-x-1 text-xs">
+                                    <button
+                                        onClick={(e) => handleCycleTrust(e, p)}
+                                        className={`flex items-center space-x-1 px-1.5 py-0.5 border rounded-sm transition-colors cursor-pointer ${p.trust === 'Blocked' ? 'text-bbs-red border-bbs-red/50 hover:bg-bbs-red/10' : p.trust === 'Trusted' ? 'text-bbs-green border-bbs-green/50 hover:bg-bbs-green/10' : 'text-bbs-cyan border-bbs-panel hover:border-bbs-cyan'}`}
+                                        title="Click to cycle peer trust (Trusted / Blocked / Standard)"
+                                    >
+                                        <Lock size={10} />
+                                        <span className="uppercase">{p.trust}</span>
+                                    </button>
                                 </div>
                             </div>
                         ))}

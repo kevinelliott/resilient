@@ -126,6 +126,7 @@ func New(apiHost string, port int, webDir string, host host.Host, startTime time
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/peers", s.handlePeers)
 	mux.HandleFunc("/api/peers/connect", s.handleConnectPeer)
+	mux.HandleFunc("/api/peers/trust", s.handlePeerTrust)
 	mux.HandleFunc("/api/export", s.handleExportRVX)
 	mux.HandleFunc("/api/inspect", s.handleInspectRVX)
 	mux.HandleFunc("/api/import/rvx", s.handleExecuteRVX)
@@ -337,7 +338,9 @@ func (s *Server) buildPeersPayload() []map[string]string {
 		trust := "Unknown"
 		if p.TrustLevel > 0 {
 			trust = "Trusted"
-		} else if strings.Contains(p.Multiaddr, "127.0.0.1") || strings.Contains(p.Multiaddr, "192.168.") {
+		} else if p.TrustLevel < 0 {
+			trust = "Blocked"
+		} else if strings.Contains(p.Multiaddr, "127.0.0.1") || strings.Contains(p.Multiaddr, "192.168.") || strings.Contains(p.Multiaddr, "/ip4/10.") {
 			trust = "Verified" // Local net is explicitly verified
 		}
 
@@ -447,6 +450,48 @@ func (s *Server) handleConnectPeer(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]string{"status": "connected", "peer_id": pi.ID.String()})
+}
+
+func (s *Server) handlePeerTrust(w http.ResponseWriter, r *http.Request) {
+	setCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		PeerID     string `json:"peer_id"`
+		TrustLevel int    `json:"trust_level"` // 1 = Trusted, 0 = Standard/Unknown, -1 = Blocked
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.PeerID == "" {
+		http.Error(w, "peer_id is required", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.store.UpdatePeerTrust(req.PeerID, req.TrustLevel); err != nil {
+		http.Error(w, "Failed to update peer trust: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// Immediately drop active connection if peer was explicitly blocked
+	if req.TrustLevel < 0 && s.host != nil {
+		if pid, err := peer.Decode(req.PeerID); err == nil {
+			_ = s.host.Network().ClosePeer(pid)
+		}
+	}
+
+	s.PublishEvent("mesh_state", s.buildPeersPayload())
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":      "updated",
+		"peer_id":     req.PeerID,
+		"trust_level": req.TrustLevel,
+	})
 }
 
 func (s *Server) handleCatalogs(w http.ResponseWriter, r *http.Request) {

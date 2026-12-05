@@ -559,6 +559,44 @@ func TestUploadAndDeleteEndpoints(t *testing.T) {
 	}
 }
 
+func TestPeerTrustEndpoint(t *testing.T) {
+	srv, st, _ := newTestServer(t)
+
+	pid := "12D3KooWTrustTestPeer1234567890"
+	_ = st.InsertPeer(&store.Peer{
+		ID:         pid,
+		Multiaddr:  "/ip4/198.51.100.42/tcp/4001",
+		LastSeen:   time.Now().Unix(),
+		TrustLevel: 0,
+	})
+
+	// Mark peer as Trusted (1)
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/peers/trust", bytes.NewBufferString(`{"peer_id":"`+pid+`","trust_level":1}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/peers/trust (1) failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	peersRec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(peersRec, httptest.NewRequest(http.MethodGet, "/api/peers", nil))
+	if !strings.Contains(peersRec.Body.String(), `"trust":"Trusted"`) {
+		t.Fatalf("expected Trusted badge in /api/peers, got %s", peersRec.Body.String())
+	}
+
+	// Mark peer as Blocked (-1)
+	rec = httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/peers/trust", bytes.NewBufferString(`{"peer_id":"`+pid+`","trust_level":-1}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/peers/trust (-1) failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	peersRec = httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(peersRec, httptest.NewRequest(http.MethodGet, "/api/peers", nil))
+	if !strings.Contains(peersRec.Body.String(), `"trust":"Blocked"`) {
+		t.Fatalf("expected Blocked badge in /api/peers, got %s", peersRec.Body.String())
+	}
+}
+
 func TestEventBusAndSSEShutdown(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	ts := httptest.NewServer(srv.srv.Handler)
