@@ -531,3 +531,17 @@ func (s *Store) GetSocialMessagesByRef(refTargetID string, limit int) ([]*Social
 	}
 	return messages, nil
 }
+
+// CountStats returns total stored catalogs, files, and known peers for node telemetry.
+func (s *Store) CountStats() (catalogs int, files int, peers int, err error) {
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM catalogs").Scan(&catalogs); err != nil {
+		return 0, 0, 0, err
+	}
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM files").Scan(&files); err != nil {
+		return 0, 0, 0, err
+	}
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM peers").Scan(&peers); err != nil {
+		return 0, 0, 0, err
+	}
+	return catalogs, files, peers, nil
+}

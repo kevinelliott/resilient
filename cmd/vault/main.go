@@ -41,6 +41,8 @@ func main() {
 	switch command {
 	case "status":
 		handleStatus()
+	case "stats":
+		handleStats()
 	case "catalogs":
 		handleCatalogs()
 	case "chat":
@@ -72,15 +74,16 @@ func printUsage() {
 	fmt.Println("  -config string    Path to configuration file")
 	fmt.Println("  -api-url string   Override configuration API endpoint (default: http://127.0.0.1:8080)")
 	fmt.Println("\nCommands:")
-	fmt.Println("  status            Check the status of the local daemon")
-	fmt.Println("  catalogs          List all available catalogs")
-	fmt.Println("  peers             List connected mesh peers")
-	fmt.Println("  config            View the current node configuration")
-	fmt.Println("  bootstrap         Trigger a fresh DHT network bootstrap")
-	fmt.Println("  inspect <url>     Inspect a remote RVX payload")
-	fmt.Println("  import <url>      Import an RVX payload via the mesh")
-	fmt.Println("  chat <msg>        Transmit a message to the mesh")
-	fmt.Println("  tui               Launch the interactive TUI mode")
+	fmt.Println("  status                           Check the status of the local daemon")
+	fmt.Println("  stats                            Show CAS storage, catalog, and peer metrics")
+	fmt.Println("  catalogs                         List all available catalogs")
+	fmt.Println("  peers                            List connected mesh peers")
+	fmt.Println("  config                           View the current node configuration")
+	fmt.Println("  bootstrap                        Trigger a fresh DHT network bootstrap")
+	fmt.Println("  inspect <url>                    Inspect a remote RVX payload")
+	fmt.Println("  import [--strategy=hybrid] <url> Import an RVX payload via HTTP/Mesh/Hybrid")
+	fmt.Println("  chat <msg>                       Transmit a message to the mesh")
+	fmt.Println("  tui                              Launch the interactive TUI mode")
 }
 
 func handleStatus() {
@@ -103,6 +106,46 @@ func handleStatus() {
 	fmt.Printf("Vault Daemon Status: %s\n", status["status"])
 	fmt.Printf("Node ID: %s\n", status["node_id"])
 	fmt.Printf("Version: %s\n", status["version"])
+}
+
+func formatBytes(b float64) string {
+	switch {
+	case b >= 1024*1024*1024:
+		return fmt.Sprintf("%.2f GB", b/(1024*1024*1024))
+	case b >= 1024*1024:
+		return fmt.Sprintf("%.2f MB", b/(1024*1024))
+	case b >= 1024:
+		return fmt.Sprintf("%.1f KB", b/1024)
+	default:
+		return fmt.Sprintf("%.0f B", b)
+	}
+}
+
+func handleStats() {
+	resp, err := http.Get(apiUrl + "/api/stats")
+	if err != nil {
+		fmt.Printf("Error contacting daemon: %v\n", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		fmt.Printf("Daemon returned status: %s\n", resp.Status)
+		return
+	}
+
+	var stats map[string]float64
+	if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
+		fmt.Printf("Failed to decode stats: %v\n", err)
+		return
+	}
+
+	fmt.Println("Resilient Node Telemetry")
+	fmt.Println("------------------------")
+	fmt.Printf("CAS Storage:   %s / %.0f GB (%.0f chunks)\n", formatBytes(stats["cas_bytes"]), stats["cas_limit_gb"], stats["cas_chunks"])
+	fmt.Printf("Vault Index:   %.0f catalogs, %.0f files\n", stats["catalog_count"], stats["file_count"])
+	fmt.Printf("Mesh Peers:    %.0f active / %.0f known\n", stats["active_peers"], stats["peer_count"])
+	fmt.Printf("Uptime:        %.0fs\n", stats["uptime_seconds"])
 }
 
 func handleCatalogs() {
@@ -216,12 +259,41 @@ func handleInspect(args []string) {
 }
 
 func handleImport(args []string) {
-	if len(args) == 0 {
-		fmt.Println("Usage: vault import <url>")
+	importCmd := flag.NewFlagSet("import", flag.ContinueOnError)
+	strategy := importCmd.String("strategy", "hybrid", "Download strategy: http, mesh, hybrid")
+	if err := importCmd.Parse(args); err != nil || importCmd.NArg() < 1 {
+		fmt.Println("Usage: vault import [--strategy=hybrid|mesh|http] <url>")
 		return
 	}
-	payload, _ := json.Marshal(map[string]string{"url": args[0]})
-	resp, err := http.Post(apiUrl+"/api/import/rvx", "application/json", bytes.NewBuffer(payload))
+	targetURL := importCmd.Arg(0)
+
+	// 1. Inspect RVX header first so execute receives the full manifest
+	inspectPayload, _ := json.Marshal(map[string]string{"url": targetURL})
+	inspectResp, err := http.Post(apiUrl+"/api/inspect", "application/json", bytes.NewBuffer(inspectPayload))
+	if err != nil {
+		fmt.Printf("Error contacting daemon: %v\n", err)
+		return
+	}
+	defer inspectResp.Body.Close()
+	if inspectResp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(inspectResp.Body)
+		fmt.Printf("Inspection failed (%s): %s\n", inspectResp.Status, string(body))
+		return
+	}
+
+	var inspectResult map[string]interface{}
+	if err := json.NewDecoder(inspectResp.Body).Decode(&inspectResult); err != nil {
+		fmt.Printf("Invalid inspect response: %v\n", err)
+		return
+	}
+
+	// 2. Execute RVX import with inspected header and chosen strategy
+	execPayload, _ := json.Marshal(map[string]interface{}{
+		"url":      targetURL,
+		"header":   inspectResult["header"],
+		"strategy": *strategy,
+	})
+	resp, err := http.Post(apiUrl+"/api/import/rvx", "application/json", bytes.NewBuffer(execPayload))
 	if err != nil {
 		fmt.Printf("Error contacting daemon: %v\n", err)
 		return

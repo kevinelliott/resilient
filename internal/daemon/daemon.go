@@ -123,15 +123,6 @@ func New(ctx context.Context, cfg *Config) (*Daemon, error) {
 	// Setup CAS Syncing
 	casSync := setupCASSyncManager(ctx, h, cStore)
 
-	// Seed Mock Catalog Data for UI Demo (only if empty)
-	cats, _ := s.GetCatalogs()
-	if len(cats) == 0 {
-		s.InsertCatalog(&store.Catalog{ID: "cat1", Name: "Wikipedia EN (ZIM)", Description: "Full offline wikipedia", RootHash: "root123", CreatedAt: 1718000000})
-		s.InsertCatalog(&store.Catalog{ID: "cat2", Name: "Survival Manuals Vol 1", Description: "PDFs for offgrid living", RootHash: "root456", CreatedAt: 1718000010})
-		s.InsertFile(&store.File{ID: "f1", CatalogID: "cat1", Path: "wiki_en.zim", Size: 92400000000, ChunkHashes: `["hash1", "hash2"]`})
-		s.InsertFile(&store.File{ID: "f2", CatalogID: "cat2", Path: "water_purification.pdf", Size: 1200000, ChunkHashes: `["hash3"]`})
-	}
-
 	// Initialize the API server
 	apiSrv := api.New(cfg.APIHost, cfg.APIPort, cfg.WebDir, h, time.Now(), s, cStore, cr, casSync, func() error {
 		return BootstrapDefaultData(s)

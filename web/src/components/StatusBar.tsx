@@ -1,34 +1,96 @@
-import { Activity, Radio, Lock, Wifi, X } from 'lucide-react';
+import { Activity, Radio, Lock, Wifi, X, HardDrive } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { CopyableID } from './CopyableID';
 
+type PeerStatus = {
+    id: string;
+    name?: string;
+    status: string;
+    latency: string;
+    route: string;
+    trust: string;
+};
+
+type NodeStats = {
+    cas_chunks: number;
+    cas_bytes: number;
+    cas_limit_gb: number;
+    catalog_count: number;
+    file_count: number;
+};
+
+function formatBytes(bytes: number): string {
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${bytes} B`;
+}
+
 export function StatusBar() {
     const [info, setInfo] = useState<{ status: string; version: string; node_id: string } | null>(null);
+    const [stats, setStats] = useState<NodeStats | null>(null);
     const [error, setError] = useState(false);
-    const [peers, setPeers] = useState<{ id: string; status: string; latency: string; route: string; trust: string }[]>([]);
+    const [peers, setPeers] = useState<PeerStatus[]>([]);
     const [showPeerModal, setShowPeerModal] = useState(false);
 
     useEffect(() => {
-        fetch('/api/info')
-            .then(res => res.json())
-            .then(data => {
-                setInfo(data);
-                setError(false);
-            })
-            .catch(err => {
-                console.error("Failed to connect to daemon", err);
-                setError(true);
-            });
-        const fetchPeers = () => {
-            fetch('/api/peers')
+        const fetchInfoAndStats = () => {
+            fetch('/api/info')
                 .then(res => res.json())
-                .then(data => setPeers(data || []))
-                .catch(err => console.error("Failed to fetch peers", err));
+                .then(data => {
+                    setInfo(data);
+                    setError(false);
+                })
+                .catch(err => {
+                    console.error("Failed to connect to daemon", err);
+                    setError(true);
+                });
+
+            fetch('/api/stats')
+                .then(res => res.json())
+                .then(data => setStats(data))
+                .catch(() => {
+                    // Non-fatal if stats unavailable
+                });
         };
 
-        fetchPeers();
-        const interval = setInterval(fetchPeers, 5000);
-        return () => clearInterval(interval);
+        fetchInfoAndStats();
+
+        fetch('/api/peers')
+            .then(res => res.json())
+            .then(data => setPeers(data || []))
+            .catch(err => console.error("Failed to fetch peers", err));
+
+        const events = new EventSource('/api/events');
+        events.onopen = () => {
+            setError(false);
+        };
+        events.onerror = () => {
+            setError(true);
+        };
+        events.addEventListener('mesh_state', (e) => {
+            try {
+                const data = JSON.parse(e.data) as PeerStatus[];
+                setPeers(data || []);
+                setError(false);
+            } catch {
+                // Ignore malformed SSE frames
+            }
+        });
+        events.addEventListener('cas_chunk_progress', () => {
+            fetch('/api/stats')
+                .then(res => res.json())
+                .then(data => setStats(data))
+                .catch(() => {
+                    // Ignore transient errors
+                });
+        });
+
+        const statsInterval = setInterval(fetchInfoAndStats, 15000);
+        return () => {
+            events.close();
+            clearInterval(statsInterval);
+        };
     }, []);
 
     return (
@@ -54,6 +116,15 @@ export function StatusBar() {
                     <Radio size={12} className="opacity-80 drop-shadow-[0_0_3px_var(--color-bbs-cyan)]" />
                     <span className="uppercase tracking-widest">LoRa: Standby</span>
                 </div>
+
+                {stats && (
+                    <div className="hidden md:flex items-center space-x-2 text-bbs-muted" title={`${stats.cas_chunks} chunks across ${stats.catalog_count} catalogs / ${stats.file_count} files`}>
+                        <HardDrive size={12} className="text-bbs-amber opacity-80" />
+                        <span className="uppercase font-mono">
+                            CAS: <strong className="text-bbs-text">{formatBytes(stats.cas_bytes)}</strong> / {stats.cas_limit_gb} GB
+                        </span>
+                    </div>
+                )}
             </div>
 
             <div className="flex items-center space-x-6 text-bbs-muted border-l border-bbs-panel pl-4 py-1 relative">
@@ -101,7 +172,7 @@ export function StatusBar() {
                 )}
 
                 <div className="flex items-center space-x-2 w-48 border-l border-bbs-panel/50 pl-4 ml-2">
-                    <Lock size={12} className={info ? "text-bbs-green" : "text-bbs-red"} />
+                    <Lock size={12} className={info && !error ? "text-bbs-green" : "text-bbs-red"} />
                     {info ? (
                         <CopyableID label="ID" value={info.node_id} />
                     ) : (

@@ -125,3 +125,31 @@ func TestIngestStreamAndAssembleFile(t *testing.T) {
 		t.Fatalf("assembled content mismatch (got %d bytes, want %d)", len(assembled), len(original))
 	}
 }
+
+func TestCASStats(t *testing.T) {
+	store, err := New(t.TempDir())
+	if err != nil {
+		t.Fatalf("New CAS store failed: %v", err)
+	}
+	defer store.Close()
+
+	count, totalBytes, err := store.Stats()
+	if err != nil || count != 0 || totalBytes != 0 {
+		t.Fatalf("expected empty CAS stats, got count=%d bytes=%d err=%v", count, totalBytes, err)
+	}
+
+	if _, err := store.WriteChunk([]byte("chunk-alpha-payload")); err != nil {
+		t.Fatalf("WriteChunk 1 failed: %v", err)
+	}
+	if _, err := store.WriteChunk([]byte("chunk-beta-payload")); err != nil {
+		t.Fatalf("WriteChunk 2 failed: %v", err)
+	}
+
+	count, totalBytes, err = store.Stats()
+	if err != nil {
+		t.Fatalf("Stats failed: %v", err)
+	}
+	if count != 2 || totalBytes <= 0 {
+		t.Fatalf("expected 2 chunks with positive bytes, got count=%d bytes=%d", count, totalBytes)
+	}
+}

@@ -355,6 +355,33 @@ func TestRVXExportInspectAndHTTPImportEndToEnd(t *testing.T) {
 	}
 }
 
+func TestStatsEndpoint(t *testing.T) {
+	srv, st, cs := newTestServer(t)
+
+	if _, err := cs.WriteChunk([]byte("telemetry-chunk-data")); err != nil {
+		t.Fatalf("WriteChunk failed: %v", err)
+	}
+	_ = st.InsertCatalog(&store.Catalog{ID: "cat-stats", Name: "Stats Cat", CreatedAt: 1700000200})
+	_ = st.InsertFile(&store.File{ID: "file-stats", CatalogID: "cat-stats", Path: "a.txt", ChunkHashes: "[]"})
+
+	rec := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/stats", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/stats failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var stats map[string]float64
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("invalid /api/stats JSON: %v", err)
+	}
+	if stats["cas_chunks"] != 1 || stats["cas_bytes"] <= 0 {
+		t.Fatalf("unexpected CAS stats: %+v", stats)
+	}
+	if stats["catalog_count"] != 1 || stats["file_count"] != 1 {
+		t.Fatalf("unexpected DB counts: %+v", stats)
+	}
+}
+
 func TestEventBusAndSSEShutdown(t *testing.T) {
 	srv, _, _ := newTestServer(t)
 	ts := httptest.NewServer(srv.srv.Handler)

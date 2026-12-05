@@ -122,6 +122,7 @@ func New(apiHost string, port int, webDir string, host host.Host, startTime time
 	// Basic endpoints
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/info", s.handleInfo)
+	mux.HandleFunc("/api/stats", s.handleStats)
 	mux.HandleFunc("/api/events", s.handleEvents)
 	mux.HandleFunc("/api/peers", s.handlePeers)
 	mux.HandleFunc("/api/peers/connect", s.handleConnectPeer)
@@ -188,6 +189,51 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	setCORS(w)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	setCORS(w)
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	chunks, casBytes, err := s.cas.Stats()
+	if err != nil {
+		http.Error(w, "Failed to compute CAS stats: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	catCount, fileCount, peerCount, err := s.store.CountStats()
+	if err != nil {
+		http.Error(w, "Failed to compute DB stats: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	conf, _ := s.store.GetConfig()
+	casLimitGB := 50
+	if conf != nil && conf.CasLimitGB > 0 {
+		casLimitGB = conf.CasLimitGB
+	}
+
+	activePeers := 0
+	if s.host != nil {
+		activePeers = len(s.host.Network().Peers())
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"cas_chunks":     chunks,
+		"cas_bytes":      casBytes,
+		"cas_limit_gb":   casLimitGB,
+		"catalog_count":  catCount,
+		"file_count":     fileCount,
+		"peer_count":     peerCount,
+		"active_peers":   activePeers,
+		"uptime_seconds": int(time.Since(s.startTime).Seconds()),
+	})
 }
 
 func (s *Server) PublishEvent(eventType string, payload interface{}) {

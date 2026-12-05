@@ -78,6 +78,26 @@ func (s *Store) ChunkPath(hashStr string) (string, error) {
 	return filepath.Join(s.baseDir, hashStr[:2], hashStr[2:4], hashStr), nil
 }
 
+// Stats walks the CAS directory and returns the count of valid stored chunks and total compressed bytes on disk.
+func (s *Store) Stats() (chunkCount int, totalBytes int64, err error) {
+	err = filepath.WalkDir(s.baseDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() || !isValidHash(d.Name()) {
+			return nil
+		}
+		info, statErr := d.Info()
+		if statErr != nil {
+			return nil
+		}
+		chunkCount++
+		totalBytes += info.Size()
+		return nil
+	})
+	return chunkCount, totalBytes, err
+}
+
 // GetChunk mimics ReadChunk for external accessor interfaces
 func (s *Store) GetChunk(hashStr string) ([]byte, error) {
 	return s.ReadChunk(hashStr)

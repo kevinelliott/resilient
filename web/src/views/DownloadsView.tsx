@@ -26,8 +26,42 @@ export function DownloadsView() {
 
     useEffect(() => {
         fetchDownloads();
-        const interval = setInterval(fetchDownloads, 1000);
-        return () => clearInterval(interval);
+
+        const events = new EventSource('/api/events');
+        events.addEventListener('cas_chunk_progress', (e) => {
+            try {
+                const dl = JSON.parse(e.data);
+                const fileId = dl.file_id || dl.id;
+                if (!fileId) return;
+                setDownloads(prev => {
+                    const existing = prev[fileId] || {
+                        file_id: fileId,
+                        file_name: dl.file_name || dl.name || 'Virtual Payload',
+                        total_chunks: 0,
+                        downloaded_chunks: 0,
+                        status: 'downloading',
+                        start_time: dl.start_time || Math.floor(Date.now() / 1000),
+                        peers: dl.peers || []
+                    };
+                    return {
+                        ...prev,
+                        [fileId]: {
+                            ...existing,
+                            total_chunks: dl.total_chunks !== undefined ? dl.total_chunks : existing.total_chunks,
+                            downloaded_chunks: dl.downloaded_chunks !== undefined ? dl.downloaded_chunks : existing.downloaded_chunks,
+                            status: dl.status || existing.status,
+                            error: dl.error || existing.error
+                        }
+                    };
+                });
+            } catch {
+                // Ignore malformed SSE frames
+            }
+        });
+
+        return () => {
+            events.close();
+        };
     }, []);
 
     const dlArray = Object.values(downloads).sort((a, b) => b.start_time - a.start_time);

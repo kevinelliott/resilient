@@ -1,6 +1,22 @@
-import { Monitor, Smartphone, Terminal, Download, ShieldCheck, ChevronRight } from 'lucide-react';
+import { Monitor, Cpu, Terminal, Download, Copy, CheckCircle2, ExternalLink } from 'lucide-react';
+import { useState } from 'react';
+
+const RELEASES_URL = 'https://github.com/kevinelliott/resilient/releases/latest';
+const RAW_INSTALL_URL = 'https://raw.githubusercontent.com/kevinelliott/resilient/main/scripts/install.sh';
 
 export function InstallView() {
+    const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+    const copyCommand = (key: string, text: string) => {
+        navigator.clipboard.writeText(text);
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(null), 2000);
+    };
+
+    const universalCmd = `curl -fsSL ${RAW_INSTALL_URL} | bash`;
+    const rpiBuildCmd = 'make package-rpi && scp dist/resilient-linux-arm64.tar.gz pi@raspberrypi.local:/tmp/';
+    const rpiInstallCmd = 'mkdir -p /tmp/resilient && tar -xzf /tmp/resilient-linux-arm64.tar.gz -C /tmp/resilient && sudo /tmp/resilient/scripts/install-rpi.sh';
+
     return (
         <div className="flex flex-col h-full animate-in fade-in duration-300">
             <header className="mb-6 flex justify-between items-end border-b border-bbs-panel pb-2">
@@ -9,91 +25,117 @@ export function InstallView() {
                         <Download size={28} />
                         <span>Install Node</span>
                     </h2>
-                    <p className="text-bbs-muted text-sm mt-1">Download Native Apps & Daemon Proxies from this Node</p>
+                    <p className="text-bbs-muted text-sm mt-1">Deploy Static Binaries, Raspberry Pi 4 Hubs & CLI/TUI Clients</p>
                 </div>
+                <a
+                    href={RELEASES_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="bbs-button-cyan text-xs flex items-center space-x-2"
+                >
+                    <span>GitHub Releases</span>
+                    <ExternalLink size={14} />
+                </a>
             </header>
 
             <div className="flex-1 overflow-y-auto space-y-6 pr-4 custom-scrollbar pb-8">
 
-                {/* Desktop Apps */}
+                {/* Release Archives */}
                 <section className="border border-bbs-panel bg-bbs-surface/30 p-4 rounded-sm">
                     <div className="flex items-center space-x-2 mb-4 border-b border-bbs-panel pb-2">
                         <Monitor className="text-bbs-cyan" size={18} />
-                        <h3 className="text-lg font-bold text-bbs-cyan uppercase tracking-wider">Desktop Applications</h3>
+                        <h3 className="text-lg font-bold text-bbs-cyan uppercase tracking-wider">Precompiled Release Archives</h3>
                     </div>
 
                     <p className="text-sm text-bbs-muted mb-4 leading-relaxed">
-                        The full Native GUI is built using extremely lightweight Tauri wrappers utilizing OS-level WebViews. The vault daemon is bundled silently as a background sidecar.
+                        Every release archive bundles static <code className="text-bbs-text">vaultd</code> + <code className="text-bbs-text">vault</code> binaries alongside the compiled Web UI (<code className="text-bbs-text">web/dist</code>). Zero CGO or SQLite system libraries required on Linux.
                     </p>
 
-                    <div className="grid grid-cols-3 gap-4">
-                        <button className="flex flex-col items-start p-4 border border-bbs-panel hover:border-bbs-cyan transition-colors group">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <a
+                            href={`${RELEASES_URL}/download/resilient-darwin-arm64.tar.gz`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex flex-col items-start p-4 border border-bbs-panel hover:border-bbs-cyan transition-colors group"
+                        >
                             <span className="font-bold text-[#e0e0e0] group-hover:text-bbs-cyan uppercase mb-1">macOS (Apple Silicon)</span>
-                            <span className="text-xs text-bbs-muted font-mono">resilient-gui-darwin-arm64.dmg</span>
-                        </button>
-                        <button className="flex flex-col items-start p-4 border border-bbs-panel hover:border-bbs-cyan transition-colors group">
+                            <span className="text-xs text-bbs-muted font-mono">resilient-darwin-arm64.tar.gz</span>
+                        </a>
+                        <a
+                            href={`${RELEASES_URL}/download/resilient-linux-amd64.tar.gz`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex flex-col items-start p-4 border border-bbs-panel hover:border-bbs-cyan transition-colors group"
+                        >
+                            <span className="font-bold text-[#e0e0e0] group-hover:text-bbs-cyan uppercase mb-1">Linux (x86_64)</span>
+                            <span className="text-xs text-bbs-muted font-mono">resilient-linux-amd64.tar.gz</span>
+                        </a>
+                        <a
+                            href={`${RELEASES_URL}/download/resilient-windows-amd64.tar.gz`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex flex-col items-start p-4 border border-bbs-panel hover:border-bbs-cyan transition-colors group"
+                        >
                             <span className="font-bold text-[#e0e0e0] group-hover:text-bbs-cyan uppercase mb-1">Windows (x64)</span>
-                            <span className="text-xs text-bbs-muted font-mono">resilient-gui-win32-x64.exe</span>
-                        </button>
-                        <button className="flex flex-col items-start p-4 border border-bbs-panel hover:border-bbs-cyan transition-colors group">
-                            <span className="font-bold text-[#e0e0e0] group-hover:text-bbs-cyan uppercase mb-1">Linux (AppImage)</span>
-                            <span className="text-xs text-bbs-muted font-mono">resilient-gui-linux-x86_64.AppImage</span>
-                        </button>
+                            <span className="text-xs text-bbs-muted font-mono">resilient-windows-amd64.tar.gz</span>
+                        </a>
                     </div>
                 </section>
 
-                {/* Mobile Apps */}
+                {/* Raspberry Pi 4 Bare-Metal */}
                 <section className="border border-bbs-panel bg-bbs-surface/30 p-4 rounded-sm relative overflow-hidden">
-                    <div className="absolute top-0 right-0 bg-bbs-amber text-black text-[10px] font-bold px-2 py-1 uppercase tracking-widest rounded-bl-sm z-10">Beta</div>
+                    <div className="absolute top-0 right-0 bg-bbs-amber text-black text-[10px] font-bold px-2 py-1 uppercase tracking-widest rounded-bl-sm z-10">Field Ready</div>
                     <div className="flex items-center space-x-2 mb-4 border-b border-bbs-panel pb-2">
-                        <Smartphone className="text-bbs-amber" size={18} />
-                        <h3 className="text-lg font-bold text-bbs-amber uppercase tracking-wider">Mobile Mesh Endpoints</h3>
+                        <Cpu className="text-bbs-amber" size={18} />
+                        <h3 className="text-lg font-bold text-bbs-amber uppercase tracking-wider">Raspberry Pi 4 / ARM64 Bare-Metal Hub</h3>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-6">
-                        <div className="space-y-3">
-                            <h4 className="text-sm font-bold text-[#e0e0e0] uppercase">Android sideloading</h4>
-                            <p className="text-xs text-bbs-muted leading-relaxed">
-                                Due to App Store restrictions on raw hardware protocol access (LoRa/USB), the full mobile node must be sideloaded.
-                            </p>
-                            <button className="bbs-button-amber text-sm w-full justify-between items-center flex">
-                                <span>Download .APK file</span> <Download size={14} />
-                            </button>
+                    <p className="text-sm text-bbs-muted mb-4 leading-relaxed">
+                        Supports fully air-gapped field installation with a hardened <code className="text-bbs-text">systemd</code> service, dedicated <code className="text-bbs-text">resilient</code> user, LoRa serial (<code className="text-bbs-text">dialout</code>), and BlueZ BLE (<code className="text-bbs-text">bluetooth</code>) group permissions.
+                    </p>
+
+                    <div className="space-y-3">
+                        <div>
+                            <div className="text-xs uppercase text-bbs-muted mb-1">1. Build & copy offline ARM64 bundle (on workstation)</div>
+                            <div
+                                onClick={() => copyCommand('rpi-build', rpiBuildCmd)}
+                                className="bg-black border border-bbs-panel hover:border-bbs-amber p-3 rounded-sm font-mono text-bbs-amber text-xs flex justify-between items-center cursor-pointer transition-colors"
+                            >
+                                <span className="truncate pr-2">$ {rpiBuildCmd}</span>
+                                {copiedKey === 'rpi-build' ? <CheckCircle2 size={14} className="text-bbs-green shrink-0" /> : <Copy size={14} className="opacity-60 shrink-0" />}
+                            </div>
                         </div>
-                        <div className="space-y-3 flex flex-col h-full pb-2">
-                            <h4 className="text-sm font-bold text-[#e0e0e0] uppercase flex items-center space-x-1">
-                                <span>iOS / iPadOS</span> <ShieldCheck size={14} className="text-bbs-green ml-1" />
-                            </h4>
-                            <p className="text-xs text-bbs-muted leading-relaxed flex-1">
-                                For iOS, you must use the TestFlight beta link or sideload the IPA using AltStore/Sideloadly.
-                            </p>
-                            <div className="flex flex-col space-y-2 mt-auto">
-                                <a href="#" className="bbs-button text-sm w-full text-center hover:text-white transition-colors flex justify-between items-center group">
-                                    <span>Join Apple TestFlight</span> <ChevronRight size={14} className="group-hover:translate-x-1 transition-transform" />
-                                </a>
-                                <button className="bbs-button text-sm w-full flex justify-between items-center group">
-                                    <span>Download .IPA File</span> <Download size={14} className="group-hover:text-bbs-cyan text-bbs-muted transition-colors" />
-                                </button>
+
+                        <div>
+                            <div className="text-xs uppercase text-bbs-muted mb-1">2. Install & start systemd service (on Raspberry Pi)</div>
+                            <div
+                                onClick={() => copyCommand('rpi-install', rpiInstallCmd)}
+                                className="bg-black border border-bbs-panel hover:border-bbs-amber p-3 rounded-sm font-mono text-bbs-amber text-xs flex justify-between items-center cursor-pointer transition-colors"
+                            >
+                                <span className="truncate pr-2">$ {rpiInstallCmd}</span>
+                                {copiedKey === 'rpi-install' ? <CheckCircle2 size={14} className="text-bbs-green shrink-0" /> : <Copy size={14} className="opacity-60 shrink-0" />}
                             </div>
                         </div>
                     </div>
                 </section>
 
-                {/* Headless Daemon */}
+                {/* Universal Script */}
                 <section className="border border-bbs-panel bg-bbs-surface/30 p-4 rounded-sm">
                     <div className="flex items-center space-x-2 mb-4 border-b border-bbs-panel pb-2">
                         <Terminal className="text-bbs-green" size={18} />
-                        <h3 className="text-lg font-bold text-bbs-green uppercase tracking-wider">Headless Daemon / CLI Utilities</h3>
+                        <h3 className="text-lg font-bold text-bbs-green uppercase tracking-wider">Universal Quick Installer</h3>
                     </div>
 
                     <p className="text-sm text-bbs-muted mb-4 leading-relaxed">
-                        For headless servers like Raspberry Pi routers, simply pipe the installation shell script from this node directly into bash to compile and register the daemon as a systemd service.
+                        Auto-detects OS/architecture (<code className="text-bbs-text">amd64</code>, <code className="text-bbs-text">arm64</code>, <code className="text-bbs-text">armv7</code>), downloads the latest release archive, and registers <code className="text-bbs-text">vaultd.service</code> on systemd Linux hosts.
                     </p>
 
-                    <div className="bg-black border border-bbs-panel p-3 rounded-sm font-mono text-bbs-green text-xs flex justify-between items-center relative overflow-hidden group">
-                        <div className="absolute inset-0 bg-bbs-green/5 opacity-0 group-hover:opacity-100 transition-opacity" />
-                        <span>$ curl -sSL /install.sh | bash</span>
-                        <Terminal size={14} className="text-bbs-green opacity-50" />
+                    <div
+                        onClick={() => copyCommand('universal', universalCmd)}
+                        className="bg-black border border-bbs-panel hover:border-bbs-green p-3 rounded-sm font-mono text-bbs-green text-xs flex justify-between items-center cursor-pointer transition-colors"
+                    >
+                        <span className="truncate pr-2">$ {universalCmd}</span>
+                        {copiedKey === 'universal' ? <CheckCircle2 size={14} className="text-bbs-green shrink-0" /> : <Copy size={14} className="opacity-60 shrink-0" />}
                     </div>
                 </section>
 
